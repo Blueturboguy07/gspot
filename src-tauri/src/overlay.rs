@@ -1,5 +1,5 @@
 //! Window creation and placement: the panel (docked left by default), the
-//! floating G button, and the click-through underline layer.
+//! floating G button, the click-through underline layer and the suggestion card.
 
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -73,6 +73,41 @@ pub fn primary_logical(app: &AppHandle) -> (f64, f64, f64, f64) {
         return (pos.x as f64 / s, pos.y as f64 / s, size.width as f64 / s, size.height as f64 / s);
     }
     (0.0, 0.0, 1440.0, 900.0)
+}
+
+/// The screen that holds this point, in logical points (the primary one when none does).
+pub fn screen_at(app: &AppHandle, x: f64, y: f64) -> crate::geom::Rect {
+    let all = app.available_monitors().unwrap_or_default();
+    all.iter()
+        .map(|m| {
+            let s = m.scale_factor();
+            let (p, z) = (m.position(), m.size());
+            crate::geom::Rect { x: p.x as f64 / s, y: p.y as f64 / s, w: z.width as f64 / s, h: z.height as f64 / s }
+        })
+        .find(|r| r.contains(x, y))
+        .unwrap_or_else(|| {
+            let (x, y, w, h) = primary_logical(app);
+            crate::geom::Rect { x, y, w, h }
+        })
+}
+
+/// Is our own panel on screen at this point?
+pub fn panel_at(app: &AppHandle, x: f64, y: f64) -> bool {
+    let Some(w) = app.get_webview_window("panel").filter(|w| w.is_visible().unwrap_or(false)) else { return false };
+    let s = w.scale_factor().unwrap_or(1.0);
+    match (logical_pos(&w), w.outer_size()) {
+        (Some((px, py)), Ok(z)) => crate::geom::Rect { x: px, y: py, w: z.width as f64 / s, h: z.height as f64 / s }.contains(x, y),
+        _ => false,
+    }
+}
+
+/// Put the card window at `r`, exactly as large as the card: no invisible edge takes a click.
+pub fn show_card(w: &tauri::WebviewWindow, r: &crate::geom::Rect) {
+    let _ = w.set_size(tauri::Size::Logical(LogicalSize::new(r.w, r.h)));
+    let _ = w.set_position(tauri::Position::Logical(LogicalPosition::new(r.x, r.y)));
+    if !w.is_visible().unwrap_or(false) {
+        show_passive(w);
+    }
 }
 
 pub fn panel_rect(app: &AppHandle, side: &str) -> (f64, f64, f64, f64) {
@@ -192,7 +227,7 @@ pub fn panel_state(app: &AppHandle) -> serde_json::Value {
             })
             .unwrap_or(json!(null))
     };
-    json!({"tucked": is_tucked(), "visible": visible, "x": x, "y": y, "tab_visible": tab_visible, "underlines": overlay("underlines"), "gbutton": overlay("gbutton")})
+    json!({"tucked": is_tucked(), "visible": visible, "x": x, "y": y, "tab_visible": tab_visible, "underlines": overlay("underlines"), "card": overlay("card"), "gbutton": overlay("gbutton")})
 }
 
 pub fn dock_panel(app: &AppHandle, side: &str) {
@@ -272,11 +307,27 @@ pub fn create_windows(app: &AppHandle, side: &str) -> tauri::Result<()> {
         .visible_on_all_workspaces(true)
         .visible(false)
         .build()?;
-    // macOS: click-through until the host sees the pointer on an underline or the card.
-    // Windows: the host gives the window the shape of the underlines and the card instead.
+    // macOS: the layer never takes the mouse; hover.rs watches the pointer itself.
+    // Windows: the host gives the window the shape of the drawn lines instead.
     #[cfg(not(windows))]
     let _ = u.set_ignore_cursor_events(true);
     #[cfg(windows)]
     set_shape(&u, &[]);
+
+    WebviewWindowBuilder::new(app, "card", WebviewUrl::App("index.html".into()))
+        .title("")
+        .inner_size(320.0, 120.0)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .shadow(false)
+        .focused(false)
+        .focusable(false)
+        .accept_first_mouse(true)
+        .visible_on_all_workspaces(true)
+        .visible(false)
+        .build()?;
     Ok(())
 }

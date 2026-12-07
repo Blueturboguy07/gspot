@@ -52,7 +52,7 @@ fn handle(app: &AppHandle, shared: &Shared, path: &str, args: Value) -> Result<V
                 "alerts": st.alerts,
                 "status": st.status,
                 "geometry": st.geometry,
-                "card_rects": st.card_rects,
+                "card": st.card,
                 "score": st.doc.as_ref().map(|d| crate::score::compute(&d.text, &st.alerts)),
                 "ui_ready": st.ui_ready,
                 "ui_log": st.ui_log,
@@ -104,6 +104,8 @@ fn handle(app: &AppHandle, shared: &Shared, path: &str, args: Value) -> Result<V
                 }
             }
         }
+        // {"x","y"} presses and releases the left button there, for the e2e harness.
+        "/click" => Ok(json!({"ok": crate::platform::post_click(args["x"].as_f64().ok_or("x")?, args["y"].as_f64().ok_or("y")?)})),
         "/settings" => {
             // No body: read. A body: a (shallow, one level deep for objects) patch, saved and broadcast.
             if args.as_object().map(|o| o.is_empty()).unwrap_or(true) {

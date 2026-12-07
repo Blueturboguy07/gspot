@@ -287,9 +287,16 @@ input, textarea, select { font: inherit; color: inherit; }
 /* ---------- Underlines window ---------- */
 .ul-layer { position: fixed; inset: 0; pointer-events: none; }
 .ul { position: absolute; height: 2px; border-radius: 1px; }
-.ul.sentence { height: 2px; }
-.ul-hit { position: absolute; pointer-events: auto; cursor: pointer; }
+/* The card fills its window exactly: no margin and no shadow, so nothing invisible takes a click. */
+html[data-win="card"] #root { height: auto; }
 .ul-card {
-  position: absolute; background: #1f1f1f; border: 1px solid #3a3a3a; border-radius: 14px; padding: 12px 14px; width: 300px;
-  box-shadow: 0 10px 30px rgba(0,0,0,.5); pointer-events: auto; color: #fff; font-family: var(--font-sans);
+  position: absolute; left: 0; top: 0; width: max-content; min-width: 190px; max-width: 320px;
+  background: #1f1f1f; border: 1px solid #454545; border-radius: 10px; padding: 9px 11px; color: #fff; font-family: var(--font-sans);
 }
+.ul-card__title { display: flex; align-items: center; gap: 7px; color: #bcbcbc; font-size: 12px; }
+.ul-card__title i { width: 8px; height: 8px; border-radius: 4px; flex: none; }
+.ul-card__change { font-size: 15px; line-height: 1.4; margin: 5px 0 8px; max-height: 190px; overflow-y: auto; overflow-wrap: anywhere; }
+.ul-card__change del { color: #9a9a9a; }
+.ul-card__change ins { text-decoration: none; font-weight: 600; }
+.ul-card__row { display: flex; gap: 6px; align-items: center; }
+.ul-card__row .btn { padding: 5px 12px; font-size: 13px; border-radius: 8px; }

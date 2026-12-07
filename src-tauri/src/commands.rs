@@ -449,8 +449,14 @@ pub fn permission_status() -> bool {
 }
 
 #[tauri::command]
-pub fn set_card_rects(state: State<'_, Shared>, rects: Vec<crate::geom::Rect>) {
-    state.lock().unwrap().card_rects = rects;
+pub fn card_size(state: State<'_, Shared>, id: String, w: f64, h: f64) {
+    state.lock().unwrap().card.size = Some((id, w, h));
+}
+
+/// Accept or Dismiss was pressed on the card.
+#[tauri::command]
+pub fn card_close(state: State<'_, Shared>) {
+    state.lock().unwrap().card.close = true;
 }
 
 #[tauri::command]

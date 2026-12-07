@@ -37,7 +37,7 @@ start_app() {
   ensure_vite || exit 1
   GRAMMARLAMA_DEBUG_PORT="$PORT" RUST_LOG=info "$APP_BIN" >"$LOG" 2>&1 &
   APP_PID=$!
-  for _ in $(seq 1 40); do
+  for _ in $(seq 1 "${START_TRIES:-160}"); do
     sleep 0.25
     if curl -s -m 1 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then echo "app up (pid $APP_PID)"; rig_model; return 0; fi
   done
@@ -78,5 +78,8 @@ wait_for() { # wait_for '<python expr over d from /state>' timeout_s
   done
   return 1
 }
+
+# SHOTS=<folder> keeps a picture of the desktop at each named step (CI).
+shot() { [ -n "${SHOTS:-}" ] && screencapture -x "$SHOTS/$1.png" 2>/dev/null; true; }
 
 summary() { echo; echo "$PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]; }

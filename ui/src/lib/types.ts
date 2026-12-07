@@ -59,4 +59,4 @@ export type View =
   | "reactions" | "translate" | "explain" | "rewriter" | "detector" | "history" | "settings" | "onboarding";
 
 export interface UnderlineRect { id: string; x: number; y: number; w: number; h: number; color: string; category: string; sentence: boolean }
-export interface Geometry { origin_x: number; origin_y: number; width: number; height: number; rects: UnderlineRect[]; hovered: string | null; over_card: boolean; }
+export interface Geometry { origin_x: number; origin_y: number; width: number; height: number; rects: UnderlineRect[]; }
