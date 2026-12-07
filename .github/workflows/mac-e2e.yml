@@ -1,0 +1,82 @@
+# Drives GSpot against a real TextEdit window on a clean macOS runner (tests/e2e/host_textedit.sh):
+# text read, underlines, the suggestion card, real clicks on the text under and behind it, Accept.
+# It moves the pointer and clicks, so it runs here and not on a desk Mac. Screenshots are uploaded
+# as the "mac-e2e" artifact. No secrets, no release.
+name: mac-e2e
+
+on:
+  pull_request:
+    paths: ['src-tauri/**', 'ui/**', 'tests/e2e/**', '.github/workflows/mac-e2e.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DO_NOT_TRACK: '1'
+  # No automatic update check while the test drives the app (src-tauri/src/updates.rs).
+  PUBLIK_NO_AUTO_UPDATE: '1'
+
+jobs:
+  textedit:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --no-self-update
+          rustup default 1.97.1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+
+      - name: UI packages and unit tests
+        run: |
+          npm install -g pnpm@12.8.1
+          pnpm --dir ui install --frozen-lockfile
+          pnpm --dir ui build
+          pnpm --dir ui test
+
+      - name: Rust unit tests and debug build
+        run: |
+          cd src-tauri
+          cargo test
+          cargo build
+
+      - name: Let the runner's shell script TextEdit
+        run: |
+          DB="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          sqlite3 "$DB" "
+            CREATE TEMP TABLE t AS SELECT * FROM access WHERE service='kTCCServiceAppleEvents' AND indirect_object_identifier='com.apple.systemevents';
+            UPDATE t SET indirect_object_identifier='com.apple.TextEdit', indirect_object_code_identity=NULL;
+            INSERT OR IGNORE INTO access SELECT * FROM t;
+            SELECT client, indirect_object_identifier, auth_value FROM access WHERE service='kTCCServiceAppleEvents';"
+
+      - name: Drive TextEdit
+        run: |
+          mkdir -p out
+          python3 tests/e2e/fake_publik.py 47332 > out/fake-publik.log 2>&1 &
+          APPS="$HOME/Library/Application Support/publik/apps"
+          mkdir -p "$APPS"
+          printf '%s' '{"key":"pk_ci_fake","base_url":"http://127.0.0.1:47332/api/v1","install_id":"00000000-0000-4000-8000-000000000000","claim_url":"https://publikhq.com/claim/CI","choice":"own_key"}' > "$APPS/gspot.json"
+          for _ in $(seq 1 20); do curl -s -o /dev/null http://127.0.0.1:47332/api/v1/wallet && break; sleep 1; done
+          export PUBLIK_ORIGIN=http://127.0.0.1:47332 E2E_KEEP_LLM=1 IDLE_S=0 LOG="$PWD/out/gspot.log" SHOTS="$PWD/out"
+          tests/e2e/host_textedit.sh 2>&1 | tee out/host_textedit.txt
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-e2e
+          path: out/

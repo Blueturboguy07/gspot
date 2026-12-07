@@ -231,19 +231,23 @@ function Find-CardButton([string]$name, [double]$nearX, [double]$nearY) {
   return @($all | Where-Object { $_ } | Sort-Object { $r = $_.Current.BoundingRectangle; [math]::Abs($r.Left - $nearX) + [math]::Abs($r.Top - $nearY) }) | Select-Object -First 1
 }
 
-# Hover an alert's underline with the real pointer; returns the state once the card is open.
+# Rest the real pointer on an alert's underline; returns the state once the card is open.
 function Hover-Alert($alert) {
+  [void][W]::SetCursorPos(1000, 900)
+  Start-Sleep -Milliseconds 400
   $s = State
   $ur = @($s.geometry.rects | Where-Object { $_.id -eq $alert.id }) | Select-Object -First 1
   if (-not $ur) { return $null }
   [void][W]::SetCursorPos([int]($s.geometry.origin_x + $ur.x + $ur.w / 2), [int]($s.geometry.origin_y + $ur.y + $ur.h / 2))
-  return Wait-Until { $t = State; if ($t.geometry.hovered -eq $alert.id -and @($t.card_rects).Count -gt 0) { return $t } } 8
+  return Wait-Until { $t = State; if ($t.card.open -eq $alert.id -and $t.card.rect -and $t.panel.card.visible) { return $t } } 8
 }
 
 function Click-Element($el) {
   $bb = $el.Current.BoundingRectangle
   [W]::Click([int]($bb.Left + $bb.Width / 2), [int]($bb.Top + $bb.Height / 2))
 }
+
+function Click-At([double]$x, [double]$y) { [W]::Click([int]$x, [int]$y) }
 
 function Focus-Editor($proc, $editor) {
   [void][W]::Focus($proc.MainWindowHandle)
@@ -347,9 +351,9 @@ try {
   $app = Start-Process -FilePath $exe.FullName -PassThru -RedirectStandardError "$Out\gspot.log" -RedirectStandardOutput "$Out\gspot-out.log"
   $h = Wait-Until { $r = Probe "/health"; if ($r.ok) { return $r } } 60
   if ($h) { Pass "GSpot starts and its probe answers" "pid $($app.Id), trusted=$($h.trusted)" } else { Fail "GSpot starts" "no probe answer in 60 s"; throw "app did not start" }
-  $ready = Wait-Until { $s = State; if (@($s.ui_ready).Count -ge 4) { return $s } } 40
+  $ready = Wait-Until { $s = State; if (@($s.ui_ready).Count -ge 5) { return $s } } 40
   $s = State
-  if ($ready) { Pass "all four WebView2 windows mounted" (@($s.ui_ready) -join ", ") } else { Fail "WebView2 windows mounted" "ui_ready=$(@($s.ui_ready) -join ', ') ui_log=$(@($s.ui_log) -join ' | ')" }
+  if ($ready) { Pass "all five WebView2 windows mounted" (@($s.ui_ready) -join ", ") } else { Fail "WebView2 windows mounted" "ui_ready=$(@($s.ui_ready) -join ', ') ui_log=$(@($s.ui_log) -join ' | ')" }
   if ($s.panel.tucked -and $s.panel.tab_visible) { Pass "starts tucked behind the edge tab" "tab visible, panel hidden" } else { Fail "starts tucked" ($s.panel | ConvertTo-Json -Compress) }
   Shot "01-started-tucked"
 
@@ -413,17 +417,32 @@ try {
   $a = Alert-By "recieve"
   $hov = if ($a) { Hover-Alert $a } else { $null }
   if ($hov) {
-    Pass "hovering the underline opens the suggestion card" "card at $(($hov.card_rects | Select-Object -First 1) | ConvertTo-Json -Compress)"
+    Pass "hovering the underline opens the suggestion card" "card at $($hov.card.rect | ConvertTo-Json -Compress)"
     Start-Sleep -Milliseconds 400
     Shot "03-hover-card"
-    $btn = Wait-Until { Find-CardButton "Accept" ($hov.geometry.origin_x) ($hov.geometry.origin_y) } 10
+    # The card never stands between the person and the text: a click on the underlined word
+    # goes to Notepad and closes the card, and so does one where the card was.
+    $c = $hov.card.rect
+    $ur = @($hov.geometry.rects | Where-Object { $_.id -eq $a.id }) | Select-Object -First 1
+    $top = $hov.geometry.origin_y + $ur.y
+    if ($c.y -ge $top + $ur.h -or $c.y + $c.h -le $top) { Pass "the card is beside the word, not over it" "word at y $top, card at y $($c.y)" } else { Fail "card over the word" "word at y $top, card $($c | ConvertTo-Json -Compress)" }
+    Click-At ($hov.geometry.origin_x + $ur.x + $ur.w / 2) ($top + $ur.h / 2)
+    $in = Wait-Until { $t = State; if ($t.doc.sel_start -ge $a.u16_start -and $t.doc.sel_start -le $a.u16_end) { return $t } } 5
+    Start-Sleep -Milliseconds 900
+    $t = State
+    if ($in -and -not $t.card.open -and -not $t.panel.card.visible) { Pass "a click on the underlined word reaches Notepad and closes the card" "caret at $($in.doc.sel_start), word at $($a.u16_start)" } else { Fail "click on the underlined word" "caret $($t.doc.sel_start), word $($a.u16_start)-$($a.u16_end), card $($t.card | ConvertTo-Json -Compress)" }
+    Click-At ($c.x + 12) ($c.y + 12)
+    $behind = Wait-Until { $t = State; if ($t.doc.sel_start -gt $a.u16_end) { return $t } } 5
+    if ($behind) { Pass "a click where the card was reaches the text behind it" "caret at $($behind.doc.sel_start)" } else { Fail "click behind the card" "caret $((State).doc.sel_start)" }
+    $hov = Hover-Alert $a
+    $btn = Wait-Until { Find-CardButton "Accept" ($hov.card.rect.x) ($hov.card.rect.y) } 10
     if ($btn) {
       Click-Element $btn
       $ok = Wait-Until { $t = Get-EditorText $editor; if ($t -like "*will receive the files*") { return $t } } 8
       if ($ok) { Pass "clicking Accept on the card changes Notepad" "'recieve' -> 'receive'" } else { Fail "card Accept click" "text '$(Get-EditorText $editor)'" }
       if ([W]::FgPid() -eq $npw.Id) { Pass "Notepad keeps the focus after the card click" "" } else { Fail "focus after card click" "foreground pid $([W]::FgPid())" }
     } else { Fail "card Accept button" "not found through UI Automation" }
-  } else { $t = State; Fail "hover card" "alert=$([bool]$a) hovered=$($t.geometry.hovered) card_rects=$(@($t.card_rects).Count)" }
+  } else { $t = State; Fail "hover card" "alert=$([bool]$a) card=$($t.card | ConvertTo-Json -Compress)" }
   [void][W]::SetCursorPos(1000, 900)
   Start-Sleep -Milliseconds 800
 
@@ -431,7 +450,7 @@ try {
   $a = Wait-Until { $x = Alert-By "Teh"; $t = State; if ($x -and @($t.geometry.rects | Where-Object { $_.id -eq $x.id }).Count -gt 0) { return $x } } 10
   $hov = if ($a) { Hover-Alert $a } else { $null }
   if ($hov) {
-    $btn = Wait-Until { Find-CardButton "Dismiss" ($hov.geometry.origin_x) ($hov.geometry.origin_y) } 10
+    $btn = Wait-Until { Find-CardButton "Dismiss" ($hov.card.rect.x) ($hov.card.rect.y) } 10
     if ($btn) {
       Click-Element $btn
       $gone = Wait-Until { $t = State; if (-not @($t.alerts | Where-Object { $_.original -ceq "Teh" })) { return $t } } 8

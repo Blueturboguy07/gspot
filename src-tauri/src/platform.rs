@@ -11,7 +11,7 @@ pub use crate::geom::Rect;
 #[cfg(target_os = "macos")]
 pub use mac::*;
 #[cfg(windows)]
-pub use crate::uia::{frontmost_app, is_trusted, mouse_location, post_mouse_move, prompt_trust, rects_for_range, replace_range, selection, text, visible_frame, Element, Watcher};
+pub use crate::uia::{frontmost_app, is_trusted, mouse_down, mouse_location, mouse_presses, post_click, post_mouse_move, prompt_trust, rects_for_range, replace_range, selection, text, visible_frame, Element, Watcher};
 #[cfg(not(any(target_os = "macos", windows)))]
 pub use other::*;
 
@@ -49,8 +49,20 @@ mod mac {
         ax::mouse_location_top_left()
     }
 
+    pub fn mouse_down() -> bool {
+        ax::mouse_down()
+    }
+
+    pub fn mouse_presses() -> u64 {
+        ax::mouse_presses()
+    }
+
     pub fn post_mouse_move(x: f64, y: f64) -> bool {
         ax::post_mouse_move(x, y)
+    }
+
+    pub fn post_click(x: f64, y: f64) -> bool {
+        ax::post_click(x, y)
     }
 
     /// Finds the focused text field of the app in front.
@@ -230,7 +242,16 @@ mod other {
     pub fn mouse_location() -> Option<(f64, f64)> {
         None
     }
+    pub fn mouse_down() -> bool {
+        false
+    }
+    pub fn mouse_presses() -> u64 {
+        0
+    }
     pub fn post_mouse_move(_: f64, _: f64) -> bool {
+        false
+    }
+    pub fn post_click(_: f64, _: f64) -> bool {
         false
     }
     pub fn text(_: &Element) -> Option<String> {

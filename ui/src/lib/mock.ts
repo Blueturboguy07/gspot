@@ -31,7 +31,7 @@ const ALERTS: Alert[] = [
   alert("clarity", "SpotRephrase", "Split the long sentence", "This sentence runs 44 words. Two shorter sentences make the same points and read faster.", LONG,
     ["I wish I could say I felt some conviction, but honestly, it was stranger than anything I had ever experienced. With every day that went by without results, I couldn't help but question whether I had made the right choice."], 150),
   alert("clarity", "SpotRephrase", "Make it more concise", "Plain words say the same thing in less space.", WORDY, ["To make progress now, I decided to send many cold emails to founders."], 150),
-  alert("clarity", "Readability", "Split the long sentence", "This sentence is 44 words long. The split keeps every word. Accept it, or break the sentence where you prefer.", LONG, [LONG.replace(", and with every", ". With every")]),
+  alert("clarity", "Readability", "Split the long sentence", "This sentence is 44 words long. Two sentences read faster. The split keeps every word.", "experienced, and with", ["experienced. With"]),
   alert("engagement", "Enhancement", "Make it more engaging", "A stronger word says more than very + good.", "very good", ["excellent"]),
   alert("delivery", "Delivery", "Use a formal word", "Kinda sounds casual in writing.", "kinda", ["somewhat"]),
 ];
@@ -91,7 +91,7 @@ export async function mockInvoke(cmd: string, args?: Record<string, unknown>): P
       return { too_short: true };
     }
     case "accept_alert": return { method: "ax", new_text: TEXT };
-    case "ui_ready": case "ui_log": case "set_card_rects": case "open_url": case "dismiss_alert": case "open_panel": case "hide_panel": case "tuck_panel": return;
+    case "ui_ready": case "ui_log": case "card_size": case "card_close": case "open_url": case "dismiss_alert": case "open_panel": case "hide_panel": case "tuck_panel": return;
     case "permission_status": case "permission_prompt": return true;
     default: return {};
   }

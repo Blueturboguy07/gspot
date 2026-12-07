@@ -118,10 +118,6 @@ pub struct Geometry {
     pub width: f64,
     pub height: f64,
     pub rects: Vec<UnderlineRect>,
-    pub hovered: Option<String>,
-    /// The pointer is over the open hover card (hit-tested here, not in the webview).
-    #[serde(default)]
-    pub over_card: bool,
 }
 
 #[derive(Default)]
@@ -145,8 +141,8 @@ pub struct HostState {
     pub geometry: Geometry,
     pub settings: Settings,
     pub history: Vec<crate::history::Session>,
-    /// Extra hit rectangles (the hover card) reported by the overlay UI, in overlay-local coords.
-    pub card_rects: Vec<Rect>,
+    /// The suggestion card (hover.rs).
+    pub card: crate::hover::Card,
     pub last_text_hash: u64,
     pub lint_pending_since: Option<Instant>,
     pub lint_dirty: bool,
@@ -399,18 +395,19 @@ fn tick(app: &AppHandle, shared: &Shared, watcher: &platform::Watcher, engine: &
     }
 
     // 4. Geometry + overlays.
-    let (doc, element, alerts, show_gbutton, show_underlines, card_rects) = {
+    let (doc, element, alerts, show_gbutton, show_underlines) = {
         let st = shared.lock().unwrap();
-        (st.doc.clone(), st.element.clone(), st.alerts.clone(), st.settings.show_gbutton, st.settings.show_underlines, st.card_rects.clone())
+        (st.doc.clone(), st.element.clone(), st.alerts.clone(), st.settings.show_gbutton, st.settings.show_underlines)
     };
     let active_doc = doc.as_ref().filter(|d| d.active && !clear_overlays);
     match (active_doc, element) {
         (Some(d), Some(el)) => {
             let vis = d.visible;
             let big_enough = vis.w >= 60.0 && vis.h >= 28.0;
-            let mut geometry = Geometry { origin_x: vis.x, origin_y: vis.y, width: vis.w, height: vis.h, rects: vec![], hovered: None, over_card: false };
+            let mut geometry = Geometry { origin_x: vis.x, origin_y: vis.y, width: vis.w, height: vis.h, rects: vec![] };
             if big_enough && show_underlines {
-                for a in alerts.iter().take(80) {
+                // Advice with no fix stays in the panel: an underline promises something to accept.
+                for a in alerts.iter().filter(|a| !a.suggestions.is_empty()).take(80) {
                     for r in platform::rects_for_range(&el, a.u16_start, a.u16_end.saturating_sub(a.u16_start).max(1)) {
                         if let Some(c) = r.intersect(&vis) {
                             geometry.rects.push(UnderlineRect {
@@ -421,26 +418,12 @@ fn tick(app: &AppHandle, shared: &Shared, watcher: &platform::Watcher, engine: &
                                 h: c.h,
                                 color: a.category.color().into(),
                                 category: format!("{:?}", a.category).to_lowercase(),
-                                sentence: a.kind.starts_with("Spot"),
+                                sentence: crate::features::spotcheck::whole_sentence(&a.kind),
                             });
                         }
                     }
                 }
             }
-            // hover detection
-            let mut over_card = false;
-            if let Some((mx, my)) = platform::mouse_location() {
-                let lx = mx - vis.x;
-                let ly = my - vis.y;
-                for r in &geometry.rects {
-                    if lx >= r.x - 2.0 && lx <= r.x + r.w + 2.0 && ly >= r.y - 2.0 && ly <= r.y + r.h + 4.0 {
-                        geometry.hovered = Some(r.id.clone());
-                        break;
-                    }
-                }
-                over_card = card_rects.iter().any(|c| c.contains(lx, ly));
-            }
-            geometry.over_card = over_card;
             let sig = serde_json::to_string(&geometry).unwrap_or_default();
             if sig != *last_geom_sig {
                 *last_geom_sig = sig;
@@ -451,14 +434,12 @@ fn tick(app: &AppHandle, shared: &Shared, watcher: &platform::Watcher, engine: &
                 if big_enough && show_underlines {
                     let _ = w.set_position(tauri::Position::Logical(tauri::LogicalPosition::new(vis.x, vis.y)));
                     let _ = w.set_size(tauri::Size::Logical(tauri::LogicalSize::new(vis.w.max(1.0), vis.h.max(1.0))));
-                    #[cfg(not(windows))]
-                    let _ = w.set_ignore_cursor_events(!(geometry.hovered.is_some() || over_card));
+                    // macOS: the layer ignores the mouse for good (overlay::create_windows).
                     #[cfg(windows)]
                     {
-                        // The drawn underline strips (the UI paints 2-3 pt at the bottom of each
-                        // rect) plus the open card; everything else belongs to the app below.
-                        let mut shape: Vec<Rect> = geometry.rects.iter().map(|r| Rect { x: r.x - 1.0, y: r.y + r.h - 4.0, w: r.w + 2.0, h: 6.0 }).collect();
-                        shape.extend(card_rects.iter().copied());
+                        // Only the drawn lines (the UI paints 2 pt at the bottom of each rect);
+                        // everything else, the letters above them included, belongs to the app below.
+                        let shape: Vec<Rect> = geometry.rects.iter().map(|r| Rect { x: r.x, y: r.y + r.h - 2.0, w: r.w, h: 3.0 }).collect();
                         crate::overlay::set_shape(&w, &shape);
                     }
                     if !w.is_visible().unwrap_or(false) {

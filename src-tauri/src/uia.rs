@@ -35,7 +35,7 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_SETSEL};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_V};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_RBUTTON, VK_V};
 use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, SendMessageTimeoutW, SetCursorPos, SetForegroundWindow, GA_ROOT, SMTO_ABORTIFHUNG};
 
 /// Text-unit conventions a provider may use for `TextUnit_Character`; found
@@ -283,6 +283,24 @@ pub fn mouse_location() -> Option<(f64, f64)> {
     unsafe { GetCursorPos(&mut p).ok()? };
     let s = scale_at(p.x, p.y);
     Some((p.x as f64 / s, p.y as f64 / s))
+}
+
+/// Is the left or right mouse button down?
+pub fn mouse_down() -> bool {
+    unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0 }
+}
+
+/// Button presses seen so far. The low bit says "pressed since the last call", so a tap
+/// shorter than one poll still counts. Only hover.rs calls this.
+pub fn mouse_presses() -> u64 {
+    static SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let new = unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) & 1) as u64 + (GetAsyncKeyState(VK_RBUTTON.0 as i32) & 1) as u64 };
+    SEEN.fetch_add(new, std::sync::atomic::Ordering::SeqCst) + new
+}
+
+/// The Windows harness clicks by itself (tests/e2e/windows/e2e.ps1).
+pub fn post_click(_: f64, _: f64) -> bool {
+    false
 }
 
 /// Move the pointer (logical points). Debug-probe only: lets the e2e harness hover an underline.

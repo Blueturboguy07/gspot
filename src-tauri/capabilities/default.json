@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Panel, G-button and underline overlay windows.",
-  "windows": ["panel", "gbutton", "underlines", "tab"],
+  "description": "Panel, G-button, underline overlay and suggestion card windows.",
+  "windows": ["panel", "gbutton", "underlines", "card", "tab"],
   "permissions": [
     "core:default",
     "core:event:default",

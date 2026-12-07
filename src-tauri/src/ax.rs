@@ -376,6 +376,25 @@ pub fn mouse_location_top_left() -> Option<(f64, f64)> {
     }
 }
 
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGEventSourceButtonState(state: i32, button: u32) -> bool;
+    fn CGEventSourceCounterForEventType(state: i32, kind: u32) -> u32;
+}
+/// kCGEventSourceStateCombinedSessionState
+const SESSION: i32 = 0;
+
+/// Is the left or right mouse button down?
+pub fn mouse_down() -> bool {
+    unsafe { CGEventSourceButtonState(SESSION, 0) || CGEventSourceButtonState(SESSION, 1) }
+}
+
+/// Button presses in this login session so far: a tap shorter than one poll still counts.
+pub fn mouse_presses() -> u64 {
+    // kCGEventLeftMouseDown, kCGEventRightMouseDown
+    unsafe { CGEventSourceCounterForEventType(SESSION, 1) as u64 + CGEventSourceCounterForEventType(SESSION, 3) as u64 }
+}
+
 /// Height of the main display in logical points.
 pub fn primary_screen_height() -> Option<f64> {
     #[link(name = "CoreGraphics", kind = "framework")]
@@ -392,15 +411,27 @@ pub fn primary_screen_height() -> Option<f64> {
 /// Post a synthetic pointer move to the HID event tap (top-left-origin logical
 /// points). Debug-probe only: lets the e2e harness hover an underline.
 pub fn post_mouse_move(x: f64, y: f64) -> bool {
+    const K_CG_EVENT_MOUSE_MOVED: u32 = 5;
+    post_mouse(K_CG_EVENT_MOUSE_MOVED, x, y)
+}
+
+/// Press and release the left button. Debug-probe only.
+pub fn post_click(x: f64, y: f64) -> bool {
+    // kCGEventLeftMouseDown, kCGEventLeftMouseUp
+    let down = post_mouse(1, x, y);
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    down && post_mouse(2, x, y)
+}
+
+fn post_mouse(kind: u32, x: f64, y: f64) -> bool {
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
         fn CGEventCreateMouseEvent(source: *const c_void, kind: u32, point: CGPoint, button: u32) -> *mut c_void;
         fn CGEventPost(tap: u32, event: *mut c_void);
     }
-    const K_CG_EVENT_MOUSE_MOVED: u32 = 5;
     const K_CG_HID_EVENT_TAP: u32 = 0;
     unsafe {
-        let ev = CGEventCreateMouseEvent(null(), K_CG_EVENT_MOUSE_MOVED, CGPoint { x, y }, 0);
+        let ev = CGEventCreateMouseEvent(null(), kind, CGPoint { x, y }, 0);
         if ev.is_null() {
             return false;
         }

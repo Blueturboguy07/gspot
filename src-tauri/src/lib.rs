@@ -11,6 +11,7 @@ pub mod features;
 pub mod geom;
 pub mod history;
 pub mod host;
+pub mod hover;
 pub mod llm;
 pub mod overlay;
 pub mod platform;
@@ -90,7 +91,8 @@ pub fn run() {
             commands::tuck_panel,
             commands::permission_prompt,
             commands::permission_status,
-            commands::set_card_rects,
+            commands::card_size,
+            commands::card_close,
             commands::open_url,
             commands::quit_app,
             commands::ui_ready,
@@ -148,6 +150,7 @@ fn start_app(app: &AppHandle, shared: &host::Shared, dock_side: &str, choice: Op
     .build(app)?;
 
     host::spawn(app.clone(), shared.clone());
+    hover::spawn(app.clone(), shared.clone());
     debug_server::spawn(app.clone(), shared.clone());
     if !platform::is_trusted() {
         platform::prompt_trust();
