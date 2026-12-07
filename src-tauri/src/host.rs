@@ -135,6 +135,8 @@ pub struct HostState {
     pub spot_cache: crate::features::spotcheck::Cache,
     pub spot_running: bool,
     pub spot_doc_id: String,
+    /// The person pressed Spot check in this field: show everything, not only the automatic check's few.
+    pub spot_full: bool,
     pub spot_dirty: bool,
     pub spot_pending_since: Option<Instant>,
     /// Text hash the last automatic spot check was started for.
@@ -249,6 +251,7 @@ fn tick(app: &AppHandle, shared: &Shared, watcher: &platform::Watcher, engine: &
                 st.all_alerts.clear();
                 st.spot_alerts.clear();
                 st.spot_doc_id.clear();
+                st.spot_full = false;
                 st.spot_dirty = false;
                 st.spot_last_hash = 0;
                 st.last_text_hash = 0;

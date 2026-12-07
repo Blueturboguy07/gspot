@@ -13,6 +13,17 @@
 //! * verdicts are cached per (previous sentence, sentence), so re-running
 //!   after an edit only asks about the sentences that changed.
 //!
+//! How much of it shows (2026-12-07, "the blue underline ones are too extensive
+//! and not like the Grammarly ones"):
+//!
+//! * a rewrite that changes a few words underlines those words only (`narrow`);
+//!   wordy phrases do not come from here at all, the engine flags each one
+//!   (`wordy_phrases`);
+//! * the automatic check (`Depth::Auto`) asks the model only about sentences with
+//!   real trouble (`needs_model`), shows few whole-sentence rewrites and never
+//!   tells the writer to delete a sentence;
+//! * the Spot check button (`Depth::Full`) judges and shows everything.
+//!
 //! The prompt and the guards were tuned on `tests/e2e/spotcheck.sh`'s corpus
 //! (see docs/SPOTCHECK.md for the tuning log).
 
@@ -47,6 +58,24 @@ pub const MIN_CONTENT_KEPT: f64 = 0.6;
 pub const MIN_CONFIDENCE_UNHINTED: u64 = 4;
 /// A sentence the scanner did not flag is left alone under this many words.
 pub const MIN_WORDS_UNHINTED: usize = 10;
+/// A rewrite may bring in this many content words of its own (synonyms); more is a new claim.
+pub const MAX_ADDED: usize = 2;
+/// A rewrite that changes at most this many words in one place is shown on those words only.
+pub const NARROW_WORDS: usize = 8;
+/// ... and at most this share of the sentence.
+pub const NARROW_SHARE: f64 = 0.6;
+/// The automatic check leaves a sentence of this many words or fewer to the engine, hedge stacks aside.
+pub const AUTO_LONG_WORDS: usize = 40;
+pub const AUTO_PASSIVE_WORDS: usize = 20;
+/// The automatic check shows one whole-sentence rewrite per this many sentences (at least one).
+pub const AUTO_SENTENCES_PER_REWRITE: usize = 8;
+
+/// Who asked: the host after a typing pause, or the person with the Spot check button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Depth {
+    Auto,
+    Full,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sentence {
@@ -304,6 +333,127 @@ fn plain_set() -> &'static Vec<Plain> {
     })
 }
 
+/// One wordy phrase in the text and its plain words, as char offsets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Phrase {
+    pub start: usize,
+    pub end: usize,
+    pub original: String,
+    pub plain: String,
+}
+
+/// The phrases the engine underlines by itself. Narrower than `plain_set`: only swaps that
+/// are right in any sentence. An empty `to` deletes the phrase.
+fn phrase_set() -> &'static Vec<Plain> {
+    static P: OnceLock<Vec<Plain>> = OnceLock::new();
+    P.get_or_init(|| {
+        let mk = |p: &str, to: &'static str| Plain { re: Regex::new(&format!(r"(?i)\b{p}\b")).unwrap(), to };
+        vec![
+            mk("it is important to note that", ""),
+            mk("it should be noted that", ""),
+            mk("please be advised that", ""),
+            mk("in order to be able to", "to"),
+            mk("in order to", "to"),
+            mk("at this point in time", "now"),
+            mk("at the present time", "now"),
+            mk("the reason for this is (?:due to the fact )?that", "this is because"),
+            mk("due to the fact that", "because"),
+            mk("in light of the fact that", "because"),
+            mk("(?:in spite of|despite) the fact that", "although"),
+            mk("in the event that", "if"),
+            mk("until such time as", "until"),
+            mk("in the near future", "soon"),
+            mk("a (?:very )?large number of", "many"),
+            mk("a sufficient number of", "enough"),
+            mk("the (?:vast )?majority of", "most"),
+            mk("(?:has|have) the ability to", "can"),
+            mk("in a position to", "able to"),
+            mk("on a daily basis", "daily"),
+            mk("in close proximity to", "near"),
+            mk("take into consideration", "consider"),
+            mk("utili[sz]ation of", "use of"),
+            mk("utili[sz]e", "use"),
+            mk("utili[sz]es", "uses"),
+            mk("utili[sz]ed", "used"),
+            mk("utili[sz]ing", "using"),
+            mk("prior to", "before"),
+            mk("subsequent to", "after"),
+        ]
+    })
+}
+
+/// "most people", but "most of the people".
+const TAKES_OF: &[&str] = &["the", "this", "that", "these", "those", "my", "our", "your", "his", "her", "its", "their", "us", "them", "it", "you"];
+
+/// Every wordy phrase in `text`, each on its own words. Quoted text is left alone.
+pub fn wordy_phrases(text: &str) -> Vec<Phrase> {
+    static QUOTED: OnceLock<Regex> = OnceLock::new();
+    let quoted = QUOTED.get_or_init(|| Regex::new(r#""[^"\n]+"|“[^”\n]+”"#).unwrap());
+    let quotes: Vec<(usize, usize)> = quoted.find_iter(text).map(|m| (m.start(), m.end())).collect();
+    let mut found: Vec<(usize, usize, String)> = Vec::new();
+    for p in phrase_set() {
+        for m in p.re.find_iter(text) {
+            let (bs, mut be) = (m.start(), m.end());
+            if found.iter().any(|(s, e, _)| bs < *e && *s < be) || quotes.iter().any(|(s, e)| bs < *e && *s < be) {
+                continue;
+            }
+            let after = &text[be..];
+            let gap = after.len() - after.trim_start_matches(' ').len();
+            let next: String = after[gap..].chars().take_while(|c| c.is_alphanumeric() || matches!(c, '\'' | '’' | '-')).collect();
+            let mut to = p.to.to_string();
+            if to.is_empty() {
+                // Take the next word along, so the swap leaves one space and the right capital.
+                if gap == 0 || next.is_empty() {
+                    continue;
+                }
+                be += gap + next.len();
+                to = next.clone();
+            } else if matches!(p.to, "most" | "many" | "enough") && TAKES_OF.contains(&next.to_lowercase().as_str()) {
+                to.push_str(" of");
+            }
+            if m.as_str().chars().next().map(|c| c.is_uppercase()).unwrap_or(false) {
+                to = capitalized(&to);
+            }
+            found.push((bs, be, to));
+        }
+    }
+    found.sort();
+    found
+        .into_iter()
+        .map(|(bs, be, plain)| {
+            let start = text[..bs].chars().count();
+            let original = text[bs..be].to_string();
+            Phrase { start, end: start + original.chars().count(), original, plain }
+        })
+        .collect()
+}
+
+fn capitalized(s: &str) -> String {
+    let mut cs = s.chars();
+    cs.next().map(|f| f.to_uppercase().collect::<String>() + cs.as_str()).unwrap_or_default()
+}
+
+/// "was made by the leadership team": the doer is there, at the wrong end.
+fn passive_by(s: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\b(?:was|were|been|being|is|are|be) (?:\w+ly )?(?:\w+ed|made|done|built|held|sent|given|taken|written|chosen|found|shown|known|seen|run|led|put|set|paid|told|sold|drawn|driven) by (?:the|a|an|my|our|his|her|their|its|me|us|him|them|you|[A-Z])").unwrap()).is_match(s)
+}
+
+fn hedge_count(s: &str) -> usize {
+    let low = s.to_lowercase();
+    HEDGES.iter().filter(|h| low.contains(*h)).count()
+}
+
+/// What the automatic check asks the model about: a sentence that is hard to read in a way
+/// the engine cannot fix by itself. Casual writing is never one.
+pub fn needs_model(s: &str) -> bool {
+    if casual_voice(s) {
+        return false;
+    }
+    let n = word_count(s);
+    hedge_count(s) >= 3 || (n > AUTO_LONG_WORDS && plain_split(s).is_none()) || (n >= AUTO_PASSIVE_WORDS && passive_by(s))
+}
+
 /// The sentence with its wordy phrases swapped for plain words, or None when
 /// nothing applies. Keeps the first letter's case as the author wrote it.
 pub fn plain_rewrite(orig: &str) -> Option<(String, Vec<String>)> {
@@ -343,8 +493,7 @@ pub fn hints_for(s: &str, earlier: &[&str]) -> Vec<String> {
             }
         }
     }
-    let low = s.to_lowercase();
-    if HEDGES.iter().filter(|h| low.contains(*h)).count() >= 2 {
+    if hedge_count(s) >= 2 {
         out.push("hedge stack".into());
     }
     let n = word_count(s);
@@ -520,6 +669,50 @@ pub fn content_loss(orig: &str, rewrite: &str) -> (usize, usize) {
     (lost, want.len())
 }
 
+/// Content words of the rewrite that the original does not have. Plain words from the
+/// swap tables are free; everything else is the model's own.
+pub fn content_added(orig: &str, rewrite: &str) -> usize {
+    let mut have: HashSet<String> = content_words(orig).iter().map(|w| stem(w)).collect();
+    for p in plain_set().iter().chain(phrase_set()) {
+        if p.re.is_match(orig) {
+            have.extend(content_words(p.to).iter().map(|w| stem(w)));
+        }
+    }
+    let new: HashSet<String> = content_words(rewrite).iter().map(|w| stem(w)).filter(|w| !have.contains(w)).collect();
+    new.len()
+}
+
+const SUBORDINATORS: &[&str] = &["because", "since", "although", "though", "while", "whereas", "if", "when", "unless", "until", "after", "before", "as", "which", "who", "whose"];
+
+fn first_word(s: &str) -> String {
+    s.split_whitespace().next().unwrap_or("").trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()
+}
+
+/// "Because the venue had to be booked six months ahead." has no main clause.
+fn fragment(s: &str) -> bool {
+    SUBORDINATORS.contains(&first_word(s).as_str()) && !s.contains(',')
+}
+
+const SUBJECTS: &[&str] = &[
+    "i", "we", "you", "he", "she", "it", "they", "this", "that", "these", "those", "there", "the", "a", "an", "my", "our", "your", "his", "her", "its", "their", "every", "each", "some", "many", "most", "no",
+    "nobody", "everyone", "everybody", "someone", "nothing", "everything", "all", "both",
+];
+const PRONOUNS: &[&str] = &["i", "we", "you", "he", "she", "it", "they"];
+const LEAD_INS: &[&str] = &["with", "after", "by", "on", "in", "at", "for", "from", "since", "when", "if", "because"];
+
+/// The words after a joint can stand as a sentence: they open with a subject ("it plans…"),
+/// a lead-in and then one ("with every day i…"), or one adverb and then one ("honestly, it…").
+fn stands_alone(s: &str) -> bool {
+    let words: Vec<String> = s.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()).collect();
+    let Some(w) = words.first() else { return false };
+    let raw = s.split_whitespace().next().unwrap_or("");
+    let name = raw.chars().next().map(|c| c.is_uppercase()).unwrap_or(false);
+    SUBJECTS.contains(&w.as_str())
+        || name
+        || (LEAD_INS.contains(&w.as_str()) && words[1..].iter().any(|x| PRONOUNS.contains(&x.as_str())))
+        || (raw.ends_with(',') && words.get(1).map(|x| SUBJECTS.contains(&x.as_str())).unwrap_or(false))
+}
+
 /// A lossless split of a long sentence at the joint nearest its middle
 /// (", and" / ", but" / ", so" / ";"), when both halves stand on their own.
 pub fn plain_split(orig: &str) -> Option<String> {
@@ -539,6 +732,10 @@ pub fn plain_split(orig: &str) -> Option<String> {
             let before = &orig[..idx];
             let clause = before.rsplit([',', ';']).next().unwrap_or(before);
             if word_count(clause) < 3 {
+                continue;
+            }
+            // Both halves must be sentences: not "Because the room was booked." and not "Plans to announce it."
+            if fragment(before) || !stands_alone(&orig[idx + j.len()..]) {
                 continue;
             }
             let d = (idx as isize - mid as isize).unsigned_abs();
@@ -625,6 +822,10 @@ pub enum Reject {
     AiPhrase,
     /// The rewrite dropped too many of the original's content words (a summary, not a rephrase).
     ContentLost(String),
+    /// The rewrite says something the original does not.
+    ContentAdded(usize),
+    /// A split left a piece with no main clause.
+    Fragment,
     RemoveTooLong,
     RemoveUniqueFact(String),
     RemoveNotRepeatOrFiller,
@@ -671,6 +872,9 @@ pub fn validate(item: &RawItem, orig: &str, earlier: &[&str], doc_rest: &str) ->
         if is_split && pieces.iter().any(|p| word_count(p) >= wo_n) {
             return Err(Reject::NotOneSentence);
         }
+        if is_split && pieces.iter().any(|p| fragment(p)) {
+            return Err(Reject::Fragment);
+        }
         // A rephrase mostly shortens; the wordier the original, the more it may shrink.
         // The band only blocks degenerate answers ("We sent emails." for a 24-word sentence).
         // A split keeps nearly every word, so its band is tight.
@@ -688,6 +892,10 @@ pub fn validate(item: &RawItem, orig: &str, earlier: &[&str], doc_rest: &str) ->
         let allowed = ((total as f64) * (1.0 - MIN_CONTENT_KEPT)).floor().max(1.0) as usize;
         if lost > allowed {
             return Err(Reject::ContentLost(format!("{lost} of {total} content words lost")));
+        }
+        let added = content_added(orig, &t);
+        if added > MAX_ADDED {
+            return Err(Reject::ContentAdded(added));
         }
         for num in numbers(orig) {
             if !t.contains(&num) {
@@ -824,11 +1032,64 @@ pub fn remove_range(sents: &[Sentence], k: usize) -> (usize, usize) {
     (s.start, s.end)
 }
 
+/// The one place where `to` differs from `from`, on whole words: char offsets into `from`
+/// and the new words. None when the change is spread out or takes most of the sentence,
+/// or when only case or punctuation inside a sentence differs.
+pub fn narrow(from: &str, to: &str) -> Option<(usize, usize, String)> {
+    // (char start, char end, word)
+    let words = |s: &str| -> Vec<(usize, usize, String)> {
+        let mut v: Vec<(usize, usize, String)> = Vec::new();
+        for (i, c) in s.chars().enumerate() {
+            match v.last_mut() {
+                Some(w) if !c.is_whitespace() && w.1 == i => {
+                    w.1 = i + 1;
+                    w.2.push(c);
+                }
+                _ if !c.is_whitespace() => v.push((i, i + 1, c.to_string())),
+                _ => {}
+            }
+        }
+        v
+    };
+    let (a, b) = (words(from), words(to));
+    let pre = a.iter().zip(&b).take_while(|(x, y)| x.2 == y.2).count();
+    let post = a[pre..].iter().rev().zip(b[pre..].iter().rev()).take_while(|(x, y)| x.2 == y.2).count();
+    let (mut a0, mut a1, mut b0, mut b1) = (pre, a.len() - post, pre, b.len() - post);
+    if a0 == a1 && b0 == b1 {
+        return None;
+    }
+    // Words only added, or only taken out: carry a neighbour, so there is something to
+    // underline and no double space is left behind.
+    if a0 == a1 || b0 == b1 {
+        if a1 < a.len() {
+            a1 += 1;
+            b1 += 1;
+        } else if a0 > 0 {
+            a0 -= 1;
+            b0 -= 1;
+        } else {
+            return None;
+        }
+    }
+    let changed = a1 - a0;
+    if changed > NARROW_WORDS || changed as f64 > a.len() as f64 * NARROW_SHARE {
+        return None;
+    }
+    let new = b[b0..b1].iter().map(|w| w.2.as_str()).collect::<Vec<_>>().join(" ");
+    Some((a[a0].0, a[a1 - 1].1, new))
+}
+
 pub fn alert_for(text: &str, map: &TextMap, sents: &[Sentence], k: usize, v: &Verdict) -> Alert {
     let s = &sents[k];
-    let (kind, title, message) = title_and_message(v);
+    let (mut kind, title, message) = title_and_message(v);
     let (start, end, original, suggestion) = match v {
-        Verdict::Rephrase { text: t, .. } => (s.start, s.end, s.text.clone(), t.clone()),
+        Verdict::Rephrase { text: t, .. } => match narrow(&s.text, t) {
+            Some((a, b, new)) => {
+                kind = "SpotPhrase";
+                (s.start + a, s.start + b, s.text.chars().skip(a).take(b - a).collect(), new)
+            }
+            None => (s.start, s.end, s.text.clone(), t.clone()),
+        },
         Verdict::Remove { .. } => {
             let (a, b) = remove_range(sents, k);
             let orig: String = text.chars().skip(a).take(b - a).collect();
@@ -902,7 +1163,7 @@ fn plain_verdict(orig: &str, earlier: &[&str], doc_rest: &str) -> Option<Verdict
 
 /// Spot-check `text`. Sentences already in `cache` are not sent to the model.
 /// With no model (`None`) only the deterministic wordy-phrase rewrites run.
-pub async fn run(cfg: Option<&LlmConfig>, text: &str, cache: &mut Cache) -> anyhow::Result<Outcome> {
+pub async fn run(cfg: Option<&LlmConfig>, text: &str, cache: &mut Cache, depth: Depth) -> anyhow::Result<Outcome> {
     let sents = split_sentences(text);
     let map = TextMap::new(text);
     let mut out = Outcome { sentences: sents.iter().filter(|s| s.judge).count(), skipped: sents.iter().filter(|s| !s.judge).count(), ..Default::default() };
@@ -919,6 +1180,7 @@ pub async fn run(cfg: Option<&LlmConfig>, text: &str, cache: &mut Cache) -> anyh
                 out.from_cache += 1;
             }
             Some(None) => out.from_cache += 1,
+            None if depth == Depth::Auto && !needs_model(&s.text) => {}
             None => pending.push(k),
         }
     }
@@ -999,20 +1261,57 @@ pub async fn run(cfg: Option<&LlmConfig>, text: &str, cache: &mut Cache) -> anyh
     let mut keys: Vec<usize> = verdicts.keys().copied().collect();
     keys.sort_unstable();
     for k in keys {
-        out.alerts.push(alert_for(text, &map, &sents, k, &verdicts[&k]));
+        // Full checks share the cache: the automatic one shows only what it would have asked about.
+        if depth == Depth::Full || needs_model(&sents[k].text) {
+            out.alerts.push(alert_for(text, &map, &sents, k, &verdicts[&k]));
+        }
+    }
+    if depth == Depth::Auto {
+        calm(&mut out.alerts, out.sentences);
     }
     Ok(out)
 }
 
+/// Is this suggestion about a whole sentence (drawn as one long underline)?
+pub fn whole_sentence(kind: &str) -> bool {
+    matches!(kind, "SpotRephrase" | "SpotRemove")
+}
+
+/// The automatic check's manners: no "remove this sentence", and few whole-sentence
+/// rewrites (the longest sentences keep theirs).
+fn calm(alerts: &mut Vec<Alert>, sentences: usize) {
+    alerts.retain(|a| a.kind != "SpotRemove");
+    let room = (sentences / AUTO_SENTENCES_PER_REWRITE).max(1);
+    let mut lens: Vec<usize> = alerts.iter().filter(|a| whole_sentence(&a.kind)).map(|a| a.end - a.start).collect();
+    lens.sort_unstable_by(|a, b| b.cmp(a));
+    let Some(&floor) = lens.get(room - 1) else { return };
+    let mut left = room;
+    alerts.retain(|a| {
+        if !whole_sentence(&a.kind) {
+            return true;
+        }
+        let keep = a.end - a.start >= floor && left > 0;
+        left -= keep as usize;
+        keep
+    });
+}
+
 /// The list the panel shows: Harper + rule alerts, then spot-check sentences,
-/// minus everything dismissed. Harper's own long-sentence notice carries no
-/// rewrite, so it gives way to a spot rewrite that covers the same sentence.
+/// minus everything dismissed. One blue underline per place: the engine's phrase
+/// and long-sentence suggestions give way to a whole-sentence rewrite around them,
+/// and a spot suggestion on a few words gives way to the engine's on the same words
+/// (a dismissed one too: the same advice must not come back under another name).
 pub fn merge_visible(all: &[Alert], spot: &[Alert], dismissed: impl Fn(u64) -> bool) -> Vec<Alert> {
-    let spot: Vec<&Alert> = spot.iter().filter(|a| !dismissed(a.stable_hash)).collect();
+    let meets = |a: &Alert, b: &Alert| a.u16_start < b.u16_end && b.u16_start < a.u16_end;
+    let spot: Vec<&Alert> = spot
+        .iter()
+        .filter(|a| !dismissed(a.stable_hash))
+        .filter(|s| whole_sentence(&s.kind) || !all.iter().any(|a| a.category == Category::Clarity && meets(a, s)))
+        .collect();
     let mut v: Vec<Alert> = all
         .iter()
         .filter(|a| !dismissed(a.stable_hash))
-        .filter(|a| !(a.kind == "Readability" && spot.iter().any(|s| s.u16_start < a.u16_end && a.u16_start < s.u16_end)))
+        .filter(|a| !(matches!(a.kind.as_str(), "Readability" | "Wordy") && spot.iter().any(|s| whole_sentence(&s.kind) && meets(a, s))))
         .cloned()
         .collect();
     v.extend(spot.into_iter().cloned());
@@ -1227,8 +1526,11 @@ mod tests {
         assert!(plain_split("Short one, and short two.").is_none());
         let v = plain_verdict(long, &[], "x").expect("the fallback split");
         assert_eq!(title_and_message(&v).1, "Split the long sentence");
-        let but = "Because the venue had to be booked six months ahead and the caterer needed a final headcount and the speakers could only confirm after their visa interviews, but the sponsors still wanted a date before the end of the quarter so the date moved to May 14.";
+        let but = "The venue had to be booked six months ahead and the caterer needed a final headcount and the speakers could only confirm after their visa interviews, but the sponsors still wanted a date before the end of the quarter so the date moved to May 14.";
         assert!(plain_split(but).unwrap().contains(". But the sponsors"), "{:?}", plain_split(but));
+        assert_eq!(plain_split(&format!("Because {}", but.replacen("The", "the", 1))), None, "\"Because the venue had to be booked.\" is half a sentence");
+        let verb = "The committee reviewed the three proposals on Tuesday with the whole board in the room and asked each team for a revised budget by Friday, and plans to announce the winner at the next meeting on the first of March.";
+        assert_eq!(plain_split(verb), None, "\"Plans to announce the winner.\" has no subject");
         // The list comma nearest the middle is not a joint; the clause joint further out is.
         let list = "On the way home from the long meeting I bought milk, eggs, bread, and butter at the corner store because the fridge at the office had been empty since the week before the holiday, and nobody on the team had remembered to restock it before Monday.";
         let s = plain_split(list).expect("split at the clause joint");
@@ -1248,9 +1550,18 @@ mod tests {
     fn merge_hides_harpers_long_sentence_note_under_a_spot_rewrite() {
         let harper = vec![mk_alert("Readability", 10, 60, 1), mk_alert("Readability", 100, 150, 2), mk_alert("Spelling", 12, 14, 3)];
         let spot = vec![mk_alert("SpotRephrase", 10, 60, 4)];
-        let v = merge_visible(&harper, &spot, |h| h == 3);
-        let kinds: Vec<(&str, usize)> = v.iter().map(|a| (a.kind.as_str(), a.u16_start)).collect();
-        assert_eq!(kinds, vec![("Readability", 100), ("SpotRephrase", 10)], "the covered note and the dismissed word alert are gone, word alerts stay first");
+        let kinds = |v: Vec<Alert>| -> Vec<(String, usize)> { v.into_iter().map(|a| (a.kind, a.u16_start)).collect() };
+        assert_eq!(kinds(merge_visible(&harper, &spot, |h| h == 3)), vec![("Readability".to_string(), 100), ("SpotRephrase".to_string(), 10)], "the covered note and the dismissed word alert are gone, word alerts stay first");
+        // A few words: the engine's own suggestion on them wins, and stays gone once dismissed.
+        let wordy = vec![mk_alert("Wordy", 10, 21, 5)];
+        let few = vec![mk_alert("SpotPhrase", 8, 21, 6), mk_alert("SpotPhrase", 30, 40, 7)];
+        assert_eq!(kinds(merge_visible(&wordy, &few, |_| false)), vec![("Wordy".to_string(), 10), ("SpotPhrase".to_string(), 30)]);
+        assert_eq!(kinds(merge_visible(&wordy, &few, |h| h == 5)), vec![("SpotPhrase".to_string(), 30)]);
+    }
+
+    /// The live runs show the Spot check button's answer; `GRAMMARLAMA_AUTO=1` the automatic one.
+    fn live_depth() -> Depth {
+        if std::env::var_os("GRAMMARLAMA_AUTO").is_some() { Depth::Auto } else { Depth::Full }
     }
 
     /// Live tuning run against a local model (no app windows, no desktop):
@@ -1269,7 +1580,7 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let mut cache = Cache::new();
         let t0 = std::time::Instant::now();
-        let o = rt.block_on(run(Some(&cfg), &text, &mut cache)).expect("spot check");
+        let o = rt.block_on(run(Some(&cfg), &text, &mut cache, live_depth())).expect("spot check");
         println!("LIVE sentences={} checked={} batches={} rejected={} ms={}", o.sentences, o.checked, o.batches, o.rejected, t0.elapsed().as_millis());
         let mut j = serde_json::to_value(&o).unwrap();
         j["ms"] = serde_json::json!(t0.elapsed().as_millis() as u64);
@@ -1279,6 +1590,37 @@ mod tests {
         }
         for r in &o.rejections {
             println!("REJECTED {r}");
+        }
+    }
+
+    /// Everything the app would underline in each text of a JSON file (`[{name, text}]`):
+    /// the engine's alerts and the spot check's, merged as the host merges them.
+    /// `GRAMMARLAMA_DOCS=file.json [GRAMMARLAMA_LIVE_MODEL=qwen2.5:7b] cargo test live_docs -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_docs() {
+        let Ok(path) = std::env::var("GRAMMARLAMA_DOCS") else { return };
+        let docs: Vec<serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(&path).expect("read GRAMMARLAMA_DOCS")).expect("json");
+        let cfg = std::env::var("GRAMMARLAMA_LIVE_MODEL").ok().map(|model| crate::settings::LlmConfig {
+            provider: crate::settings::Provider::Ollama,
+            base_url: std::env::var("GRAMMARLAMA_LIVE_BASE").unwrap_or_else(|_| "http://127.0.0.1:11434".into()),
+            api_key: String::new(),
+            model,
+        });
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut engine = crate::engine::Engine::new();
+        for d in &docs {
+            let text = d["text"].as_str().unwrap_or_default();
+            let o = rt.block_on(run(cfg.as_ref(), text, &mut Cache::new(), live_depth())).expect("spot check");
+            let seen = merge_visible(&engine.check(text), &o.alerts, |_| false);
+            let blue: Vec<&Alert> = seen.iter().filter(|a| a.category == Category::Clarity).collect();
+            println!("DOC {} words={} alerts={} blue={} blue_words={}", d["name"], word_count(text), seen.len(), blue.len(), blue.iter().map(|a| word_count(&a.original)).sum::<usize>());
+            for a in &seen {
+                println!("  {:?}/{} [{}] {:?} -> {:?}", a.category, a.kind, a.title, a.original, a.suggestions.first());
+            }
+            for r in &o.rejections {
+                println!("  rejected {r}");
+            }
         }
     }
 
@@ -1297,15 +1639,63 @@ mod tests {
     async fn run_without_a_model_still_rewrites_hinted_sentences() {
         let text = "We shipped it on Friday. In the event that you are unable to attend, please notify your manager. Thanks.";
         let mut cache = Cache::new();
-        let o = run(None, text, &mut cache).await.unwrap();
+        let o = run(None, text, &mut cache, Depth::Full).await.unwrap();
         assert_eq!(o.batches, 0);
         assert_eq!(o.alerts.len(), 1, "{:?}", o.alerts);
-        assert_eq!(o.alerts[0].suggestions[0], "If you are unable to attend, please notify your manager.");
+        assert_eq!((o.alerts[0].original.as_str(), o.alerts[0].suggestions[0].as_str()), ("In the event that", "If"));
         assert_eq!(o.alerts[0].title, "Make it more concise");
+        // the engine underlines that phrase by itself: the automatic check has nothing to add, cached or not
+        assert!(run(None, text, &mut Cache::new(), Depth::Auto).await.unwrap().alerts.is_empty());
+        assert!(run(None, text, &mut cache, Depth::Auto).await.unwrap().alerts.is_empty());
         // cached: a second run asks nothing and finds the same thing
-        let o2 = run(None, text, &mut cache).await.unwrap();
+        let o2 = run(None, text, &mut cache, Depth::Full).await.unwrap();
         assert_eq!(o2.alerts.len(), 1);
         assert_eq!(o2.from_cache, 2);
+    }
+
+    #[test]
+    fn narrow_finds_the_one_place_that_changed() {
+        let n = |a: &str, b: &str| narrow(a, b).map(|(s, e, new)| (a.chars().skip(s).take(e - s).collect::<String>(), new));
+        let pair = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
+        assert_eq!(n("We met in order to plan the launch.", "We met to plan the launch."), pair("in order to", "to"));
+        assert_eq!(n("The plan is really good for us all.", "The plan is good for us all."), pair("really good", "good"), "a removed word carries its neighbour");
+        assert_eq!(n("We will be there at noon today, okay.", "We will be there at noon today."), pair("today, okay.", "today."));
+        assert_eq!(n("We left at noon.", "We left early at noon."), pair("at", "early at"));
+        assert_eq!(n("Same words.", "Same words."), None);
+        assert_eq!(n("I think that we should probably consider maybe moving the deadline.", "We should move the deadline."), None, "spread over the sentence: show the sentence");
+    }
+
+    #[test]
+    fn a_rewrite_may_not_add_a_claim_or_leave_half_a_sentence() {
+        let o = "The reason for this is due to the fact that the designs are not ready.";
+        assert_eq!(validate(&item("rephrase", "Because the designs are not ready, we need to move the deadline.", 5, &["wordy phrase"]), o, &[], "x").unwrap_err(), Reject::ContentAdded(3));
+        assert!(validate(&item("rephrase", "This is because the designs are not ready.", 5, &["wordy phrase"]), o, &[], "x").unwrap().is_some());
+        let long = "Because the venue had to be booked six months ahead and the caterer needed a final headcount, and since the speakers could only confirm after their visa interviews, which were themselves delayed twice, the date slipped to May 14.";
+        let broken = "Because the venue had to be booked six months ahead and the caterer needed a final headcount. Since the speakers could only confirm after their visa interviews, which were themselves delayed twice, the date slipped to May 14.";
+        assert_eq!(validate(&item("rephrase", broken, 5, &["too long"]), long, &[], "x").unwrap_err(), Reject::Fragment);
+    }
+
+    #[test]
+    fn the_automatic_check_asks_about_real_trouble_only() {
+        for calm in [
+            "I am writing in order to let you know that the office will be closed on Monday.",
+            "The meeting has been rescheduled to Friday at noon because the room was double booked.",
+            "I think we should probably wait until Friday.",
+            "So here is the thing.",
+            "ngl i think we should probably maybe consider moving it idk",
+            "We drove for most of the day and stopped only once, at a diner outside Amarillo where the waitress called everyone honey and the coffee tasted like it had been made the night before.",
+        ] {
+            assert!(!needs_model(calm), "{calm}");
+        }
+        assert!(needs_model("I think that we should probably consider maybe moving the deadline."));
+        assert!(needs_model("The decision to delay the launch was made by the leadership team after it had been determined by the engineers that the system could not be trusted."));
+    }
+
+    #[test]
+    fn the_automatic_check_keeps_few_rewrites_and_no_removals() {
+        let mut v = vec![mk_alert("SpotRephrase", 0, 40, 1), mk_alert("SpotRemove", 50, 70, 2), mk_alert("SpotPhrase", 80, 90, 3), mk_alert("SpotRephrase", 100, 190, 4), mk_alert("SpotRephrase", 200, 290, 5)];
+        calm(&mut v, 10);
+        assert_eq!(v.iter().map(|a| a.stable_hash).collect::<Vec<_>>(), vec![3, 4], "the longest sentence keeps its rewrite");
     }
 
     #[test]
@@ -1321,7 +1711,8 @@ mod tests {
         let map = TextMap::new(text);
         let v = Verdict::Rephrase { text: "To win we must ship.".into(), why: "Shorter.".into(), flags: vec!["wordy phrase".into()] };
         let a = alert_for(text, &map, &s, 1, &v);
-        assert_eq!(crate::textmap::slice_utf16(text, a.u16_start, a.u16_end), "In order to be able to win we must ship.");
+        assert_eq!((a.kind.as_str(), crate::textmap::slice_utf16(text, a.u16_start, a.u16_end).as_str()), ("SpotPhrase", "In order to be able to"), "only the words that change");
+        assert_eq!(crate::textmap::splice_utf16(text, a.u16_start, a.u16_end - a.u16_start, &a.suggestions[0]), "😀 Hello there friend. To win we must ship. The end is here now.");
         assert_eq!(a.title, "Make it more concise");
         assert_eq!(a.category, Category::Clarity);
         let r = Verdict::Remove { why: String::new(), flags: vec!["repeats earlier sentence".into()] };
@@ -1341,7 +1732,7 @@ mod tests {
         let moved = "Prefix added here. Alpha beta gamma delta. In order to win we must ship. Omega.";
         re_anchor(&mut alerts, moved);
         assert_eq!(alerts.len(), 1);
-        assert_eq!(crate::textmap::slice_utf16(moved, alerts[0].u16_start, alerts[0].u16_end), "In order to win we must ship.");
+        assert_eq!(crate::textmap::slice_utf16(moved, alerts[0].u16_start, alerts[0].u16_end), "In order to");
         re_anchor(&mut alerts, "Alpha beta gamma delta. We must ship. Omega.");
         assert!(alerts.is_empty());
     }

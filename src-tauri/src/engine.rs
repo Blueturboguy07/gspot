@@ -3,7 +3,7 @@
 
 use crate::textmap::TextMap;
 use harper_core::linting::{LintGroup, LintKind, Linter, Suggestion};
-use harper_core::spell::FstDictionary;
+use harper_core::spell::{Dictionary, FstDictionary};
 use harper_core::{Dialect, Document};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -51,13 +51,112 @@ pub struct Alert {
     pub stable_hash: u64,
 }
 
+/// Harper rules that judge style, not mistakes: they censor ("fuck" → "****"), spell out
+/// shorthands, or point at a word with nothing to offer.
+const RULES_OFF: &[&str] = &["AvoidCurses", "AvoidContractions", "BoringWords", "Hedging", "SpelledNumbers", "ExpandTimeShorthands", "ExpandMemoryShorthands", "ExpandPeople"];
+
+/// Chat words and modern words the dictionary lacks: not misspelled, not in need of a capital.
+const KNOWN_WORDS: &[&str] = &[
+    "lol", "lmao", "lmfao", "ngl", "tbh", "idk", "imo", "btw", "omg", "wtf", "rn", "fr", "smh", "ty", "np", "nvm", "haha", "hahaha", "hmm", "nah", "yep", "yeah", "gonna", "wanna", "gotta", "kinda", "yall", "signup",
+    "signups", "cofounder", "cofounders", "publik",
+];
+
+/// The small words people type backwards.
+const SHORT_WORDS: &[&str] = &["to", "of", "is", "it", "in", "on", "at", "as", "an", "be", "by", "do", "he", "if", "my", "or", "so", "we", "the", "and", "for", "you", "was", "but", "not", "are", "can"];
+
+/// Edit distance with adjacent swaps as one edit ("ot" → "to" is 1), case ignored.
+fn edits(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.to_lowercase().chars().collect(), b.to_lowercase().chars().collect());
+    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for j in 0..=b.len() {
+        d[0][j] = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let sub = d[i - 1][j - 1] + (a[i - 1] != b[j - 1]) as usize;
+            d[i][j] = sub.min(d[i - 1][j] + 1).min(d[i][j - 1] + 1);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
+            }
+        }
+    }
+    d[a.len()][b.len()]
+}
+
+/// The same letters with two neighbours swapped: the most common typing slip.
+fn swapped(a: &str, b: &str) -> bool {
+    a.chars().count() == b.chars().count() && edits(a, b) == 1 && {
+        let sort = |s: &str| {
+            let mut v: Vec<char> = s.to_lowercase().chars().collect();
+            v.sort_unstable();
+            v
+        };
+        sort(a) == sort(b)
+    }
+}
+
+fn titlecase(w: &str) -> bool {
+    let mut cs = w.chars();
+    cs.next().map(|c| c.is_uppercase()).unwrap_or(false) && w.chars().count() > 1 && cs.all(|c| !c.is_uppercase())
+}
+
+/// A capital inside a sentence marks a name ("Priya", "Globex"), not a typo.
+fn inside_sentence(source: &[char], start: usize) -> bool {
+    let before = source[..start].iter().rev().take_while(|c| **c != '\n').find(|c| !c.is_whitespace() && !matches!(c, '"' | '“' | '‘' | '\'' | '('));
+    before.map(|c| !matches!(c, '.' | '!' | '?' | ':' | '•' | '-' | '*')).unwrap_or(false)
+}
+
+/// Harper's suggestion for one word, put right: None = there is no mistake here.
+fn word_fixes(kind: LintKind, source: &[char], start: usize, original: &str, mut fixes: Vec<String>) -> Option<Vec<String>> {
+    let low = original.to_lowercase();
+    if !matches!(kind, LintKind::Spelling | LintKind::Typo | LintKind::Capitalization) {
+        return Some(fixes);
+    }
+    if KNOWN_WORDS.contains(&low.as_str()) {
+        return None;
+    }
+    if kind == LintKind::Capitalization {
+        // "Sam" → "SAM": a name that is also an acronym.
+        let shout = fixes.first().map(|f| f.chars().count() > 1 && f.chars().all(|c| c.is_uppercase())).unwrap_or(false);
+        return if titlecase(original) && shout { None } else { Some(fixes) };
+    }
+    if low == "im" {
+        return Some(vec!["I'm".into()]);
+    }
+    if titlecase(original) {
+        // "Wendesday" is one slip from a name. "Globex" is one slip from an everyday word, so it is a name itself.
+        let close = fixes.first().map(|f| edits(original, f) == 1 && original.chars().count() >= 5 && !FstDictionary::curated().contains_exact_word_str(&f.to_lowercase())).unwrap_or(false);
+        let named_elsewhere = || {
+            let w: Vec<char> = original.chars().collect();
+            source.windows(w.len()).enumerate().any(|(i, x)| i != start && x == w.as_slice() && inside_sentence(source, i))
+        };
+        if (inside_sentence(source, start) && !close) || (!inside_sentence(source, start) && named_elsewhere()) {
+            return None;
+        }
+    }
+    if let Some(i) = fixes.iter().position(|f| swapped(original, f)) {
+        let f = fixes.remove(i);
+        fixes.insert(0, f);
+    } else if let Some(w) = SHORT_WORDS.iter().find(|w| original == low && swapped(original, w)) {
+        // Harper offers "out" for "ot", never "to".
+        fixes.insert(0, w.to_string());
+    }
+    Some(fixes)
+}
+
 pub struct Engine {
     group: LintGroup,
 }
 
 impl Engine {
     pub fn new() -> Self {
-        let group = LintGroup::new_curated(FstDictionary::curated(), Dialect::American);
+        let mut group = LintGroup::new_curated(FstDictionary::curated(), Dialect::American);
+        for rule in RULES_OFF {
+            group.config.set_rule_enabled(rule, false);
+        }
         Engine { group }
     }
 
@@ -90,22 +189,23 @@ impl Engine {
             }
             suggestions.dedup();
             let kind = lint.lint_kind;
-            // Harper only measures the long sentence. Give the note a lossless
-            // split at its middle joint so Accept is there at once; the spot
-            // check's model split (when it arrives) hides this note.
+            let Some(mut suggestions) = word_fixes(kind, source, start, &original, suggestions) else { continue };
+            let (mut start, mut end, mut original) = (start, end, original);
+            // Harper only measures the long sentence. Offer the lossless split at its middle
+            // joint, on the joint's own words (", and it" → ". It"); with no joint there is
+            // nothing to offer, and a sentence-long underline that only complains helps nobody.
             if matches!(kind, LintKind::Readability) && suggestions.is_empty() {
-                if let Some(s) = crate::features::spotcheck::plain_split(&original) {
-                    suggestions.push(s);
-                }
+                let cut = crate::features::spotcheck::plain_split(&original).and_then(|s| crate::features::spotcheck::narrow(&original, &s));
+                let Some((a, b, new)) = cut else { continue };
+                end = start + b;
+                start += a;
+                original = source[start..end].iter().collect();
+                suggestions.push(new);
             }
             let category = category_for(kind);
             let title = title_for(kind, &original, suggestions.first().map(|s| s.as_str()), &lint.message);
             let message = if matches!(kind, LintKind::Readability) {
-                if suggestions.is_empty() {
-                    format!("{} Split it into two or three sentences, one point each.", lint.message.trim())
-                } else {
-                    format!("{} The split keeps every word. Accept it, or break the sentence where you prefer.", lint.message.trim())
-                }
+                format!("{} Two sentences read faster. The split keeps every word.", lint.message.trim())
             } else {
                 lint.message.clone()
             };
@@ -127,6 +227,7 @@ impl Engine {
                 stable_hash,
             });
         }
+        out.extend(wordy_rules(text, &map));
         out.extend(delivery_rules(text, &map));
         out.extend(engagement_rules(text, &map));
         // Remove overlapping duplicates (keep the first, higher-priority entry).
@@ -253,7 +354,6 @@ fn delivery_rule_set() -> &'static Vec<Rule> {
             mk(r"(?i)\bjust ", "Remove the filler", "“Just” often adds nothing. Removing it makes the sentence more assertive.", Some("")),
             mk(r"(?i)\bactually ", "Remove the filler", "“Actually” can sound dismissive or unsure.", Some("")),
             mk(r"(?i)\bbasically ", "Remove the filler", "“Basically” is a filler word that weakens delivery.", Some("")),
-            mk(r"(?i)\bvery ", "Choose a stronger word", "“Very” is an intensifier that dilutes impact. Pick a stronger word instead.", None),
             mk(r"(?i)\breally ", "Choose a stronger word", "“Really” is a weak intensifier.", Some("")),
             mk(r"!{2,}", "Tone down the punctuation", "Multiple exclamation marks can read as unprofessional.", Some("!")),
             mk(r"(?i)\bsorry to bother you\b", "Sound more confident", "Apologizing before asking undermines your request.", None),
@@ -261,14 +361,55 @@ fn delivery_rule_set() -> &'static Vec<Rule> {
     })
 }
 
+/// Wordy phrases, each underlined on its own words ("in order to" → "to").
+fn wordy_rules(text: &str, map: &TextMap) -> Vec<Alert> {
+    crate::features::spotcheck::wordy_phrases(text)
+        .into_iter()
+        .map(|p| {
+            let stable = stable_hash("Wordy", &p.original, Some(&p.plain));
+            Alert {
+                id: format!("{:x}-{}", stable, p.start),
+                category: Category::Clarity,
+                kind: "Wordy".into(),
+                title: "Make it concise".into(),
+                message: "Fewer words say the same thing.".into(),
+                start: p.start,
+                end: p.end,
+                u16_start: map.char_to_utf16(p.start),
+                u16_end: map.char_to_utf16(p.end),
+                original: p.original,
+                suggestions: vec![p.plain],
+                priority: 140,
+                stable_hash: stable,
+            }
+        })
+        .collect()
+}
+
+/// One "just" or "I think" is how people write. Two or more softeners in one sentence
+/// bury the point, and only then is it worth a word; never in casual writing.
 fn delivery_rules(text: &str, map: &TextMap) -> Vec<Alert> {
     let mut out = Vec::new();
     let chars_prefix = char_prefix(text);
+    let sents = crate::features::spotcheck::split_sentences(text);
+    let sentence_of = |at: usize| sents.iter().position(|s| s.start <= at && at < s.end);
+    let mut softeners: std::collections::HashMap<usize, usize> = Default::default();
+    for rule in delivery_rule_set().iter().filter(|r| r.replacement == Some("")) {
+        for m in rule.re.find_iter(text) {
+            if let Some(k) = sentence_of(chars_prefix[m.start()]) {
+                *softeners.entry(k).or_default() += 1;
+            }
+        }
+    }
     for rule in delivery_rule_set() {
         for m in rule.re.find_iter(text) {
             let (bs, be) = (m.start(), m.end());
             let start = chars_prefix[bs];
             let end = chars_prefix[be];
+            let Some(k) = sentence_of(start) else { continue };
+            if crate::features::spotcheck::casual_voice(&sents[k].text) || (rule.replacement == Some("") && softeners.get(&k).copied().unwrap_or(0) < 2) {
+                continue;
+            }
             let original = m.as_str().to_string();
             let suggestions: Vec<String> = rule.replacement.map(|r| vec![r.to_string()]).unwrap_or_default();
             let stable = stable_hash("Delivery", original.trim(), suggestions.first().map(|s| s.as_str()));
@@ -294,7 +435,7 @@ fn delivery_rules(text: &str, map: &TextMap) -> Vec<Alert> {
 
 fn engagement_rules(text: &str, map: &TextMap) -> Vec<Alert> {
     static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"(?i)\b(good|bad|nice|big|small|thing|things|stuff|a lot|got|get)\b").unwrap());
+    let re = RE.get_or_init(|| Regex::new(r"(?i)\b(good|bad|nice|big|small|thing|things|stuff)\b").unwrap());
     let chars_prefix = char_prefix(text);
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -304,7 +445,7 @@ fn engagement_rules(text: &str, map: &TextMap) -> Vec<Alert> {
             continue; // one engagement note per overused word
         }
         let count = re.find_iter(text).filter(|x| x.as_str().eq_ignore_ascii_case(&word)).count();
-        if count < 2 {
+        if count < 4 {
             continue;
         }
         let start = chars_prefix[m.start()];
@@ -349,26 +490,70 @@ fn char_prefix(text: &str) -> Vec<usize> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_long_sentence_note_carries_an_instant_lossless_split() {
-        let text = "The committee reviewed the three proposals on Tuesday and asked each team for a revised budget by Friday, and it plans to announce the winner at the all-hands meeting on the first of March, which gives everyone time to prepare their slides and book travel.";
-        let alerts = super::Engine::new().check(text);
-        let a = alerts.iter().find(|a| a.kind == "Readability").expect("Harper flags a 45-word sentence");
-        assert_eq!(a.title, "Split the long sentence");
-        assert!(a.message.contains("The split keeps every word."), "{}", a.message);
-        assert_eq!(a.category, super::Category::Clarity);
-        let s = a.suggestions.first().expect("Accept is available before any model runs");
-        assert!(s.contains("by Friday. It plans"), "{s}");
-        assert_eq!(crate::features::spotcheck::content_loss(&a.original, s).0, 0, "nothing removed");
-        // A long sentence with no joint keeps the plain note.
-        let flat = "The committee reviewed the three proposals on Tuesday then asked each team for a revised budget by Friday then planned to announce the winner at the all-hands meeting on the first of March which gives everyone time to prepare slides and book travel.";
-        let b = super::Engine::new().check(flat);
-        let b = b.iter().find(|a| a.kind == "Readability").expect("still flagged");
-        assert!(b.suggestions.is_empty());
-        assert!(b.message.ends_with("Split it into two or three sentences, one point each."), "{}", b.message);
+    use super::*;
+
+    fn check(text: &str) -> Vec<Alert> {
+        let alerts = Engine::new().check(text);
+        for a in &alerts {
+            assert_eq!(crate::textmap::slice_utf16(text, a.u16_start, a.u16_end), a.original, "offsets of {}", a.title);
+        }
+        alerts
+    }
+    fn pairs(text: &str) -> Vec<(String, String)> {
+        check(text).into_iter().map(|a| (a.original, a.suggestions.first().cloned().unwrap_or_else(|| "(none)".into()))).collect()
+    }
+    fn accept(text: &str, a: &Alert) -> String {
+        crate::textmap::splice_utf16(text, a.u16_start, a.u16_end - a.u16_start, &a.suggestions[0])
     }
 
-    use super::*;
+    #[test]
+    fn a_long_sentence_is_split_at_its_joint_and_only_the_joint_is_underlined() {
+        let text = "The committee reviewed the three proposals on Tuesday and asked each team for a revised budget by Friday, and it plans to announce the winner at the all-hands meeting on the first of March, which gives everyone time to prepare their slides and book travel.";
+        let alerts = check(text);
+        let a = alerts.iter().find(|a| a.kind == "Readability").expect("Harper flags a 45-word sentence");
+        assert_eq!((a.title.as_str(), a.category), ("Split the long sentence", Category::Clarity));
+        assert_eq!((a.original.as_str(), a.suggestions[0].as_str()), ("Friday, and it", "Friday. It"));
+        let after = accept(text, a);
+        assert!(after.contains("by Friday. It plans to announce"), "{after}");
+        assert_eq!(crate::features::spotcheck::content_loss(text, &after).0, 0, "nothing removed");
+        // No joint, or only one that would leave half a sentence: nothing to offer, so nothing to see.
+        let flat = "The committee reviewed the three proposals on Tuesday then asked each team for a revised budget by Friday then planned to announce the winner at the all-hands meeting on the first of March which gives everyone time to prepare slides and book travel.";
+        assert!(check(flat).iter().all(|a| a.kind != "Readability"));
+        let half = "Because the venue had to be booked six months ahead and the caterer needed a final headcount and the speakers could only confirm after their visa interviews, but the sponsors still wanted a date before the end of the quarter so the date moved to May 14.";
+        assert!(check(half).iter().all(|a| a.kind != "Readability"));
+    }
+
+    #[test]
+    fn wordy_phrases_are_underlined_on_their_own_words() {
+        let text = "I am writing in order to let you know that the office will be closed on Monday. Due to the fact that the building is being repaired, the parking lot will also be closed. In the event that you need your laptop, please pick it up prior to Friday.";
+        let blue: Vec<Alert> = check(text).into_iter().filter(|a| a.category == Category::Clarity).collect();
+        let got: Vec<(&str, &str)> = blue.iter().map(|a| (a.original.as_str(), a.suggestions[0].as_str())).collect();
+        assert_eq!(got, vec![("in order to", "to"), ("Due to the fact that", "Because"), ("In the event that", "If"), ("prior to", "before")]);
+        assert_eq!(pairs("It is important to note that attendance is mandatory."), vec![("It is important to note that attendance".to_string(), "Attendance".to_string())]);
+        assert_eq!(pairs("The majority of people voted, and the majority of the votes were early."), vec![("The majority of".to_string(), "Most".to_string()), ("the majority of".to_string(), "most of".to_string())]);
+        assert!(pairs("She wrote, \"in order to win, we wait,\" and left.").is_empty(), "a quotation is not ours to edit");
+    }
+
+    #[test]
+    fn names_chat_words_and_swearing_are_not_mistakes() {
+        for ok in ["Best,\nSam", "We had a small issue, but Priya found the cause.", "We signed two new customers, Acme and Globex.", "I pulled out of school and shut the fuck up.", "This week was rough lol.", "We had 400 signups in the first hour."] {
+            assert!(pairs(ok).is_empty(), "{ok}: {:?}", pairs(ok));
+        }
+        assert!(pairs("Priya sent it. We thanked Priya.").is_empty(), "a name seen inside a sentence is a name at the start too");
+        // Real slips still count, a misspelled weekday included.
+        assert!(pairs("We met on Wendesday at noon.").contains(&("Wendesday".into(), "Wednesday".into())));
+        assert!(pairs("Teh end is near.").contains(&("Teh".into(), "The".into())));
+        assert!(pairs("I was no closer ot my goals.").contains(&("ot".into(), "to".into())), "{:?}", pairs("I was no closer ot my goals."));
+        assert!(pairs("Now im keeping it open.").contains(&("im".into(), "I'm".into())));
+    }
+
+    #[test]
+    fn one_softener_is_fine_and_notes_without_a_fix_are_rare() {
+        for ok in ["I think it's in good shape.", "I just have two small questions about the budget.", "It is working really well so far.", "I remember how very still he stood beside me.", "yeah i just think it's kind of a lot"] {
+            assert!(check(ok).iter().all(|a| !matches!(a.category, Category::Delivery | Category::Engagement)), "{ok}: {:?}", pairs(ok));
+        }
+        assert!(check("We got good photos and got two things done. It was good.").iter().all(|a| a.category != Category::Engagement));
+    }
 
     #[test]
     fn harper_finds_a_misspelling_with_a_suggestion() {

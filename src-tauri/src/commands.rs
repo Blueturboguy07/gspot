@@ -1,7 +1,7 @@
 //! Tauri commands (and the plain functions behind them, shared with the debug probe).
 
 use crate::engine::Alert;
-use crate::features;
+use crate::features::{self, spotcheck::Depth};
 use crate::host::{HostDoc, Shared};
 use crate::llm;
 use crate::settings::{self, LlmConfig, Provider, Settings};
@@ -167,7 +167,8 @@ async fn spot_check_inner(app: &AppHandle, shared: &Shared, cfg: Option<&LlmConf
     if let Some(t) = args["text"].as_str().filter(|t| !t.trim().is_empty()) {
         let mut cache = features::spotcheck::Cache::new();
         let started = std::time::Instant::now();
-        let o = features::spotcheck::run(cfg, t, &mut cache).await.map_err(err)?;
+        let depth = if args["auto"].as_bool().unwrap_or(false) { Depth::Auto } else { Depth::Full };
+        let o = features::spotcheck::run(cfg, t, &mut cache, depth).await.map_err(err)?;
         let mut v = serde_json::to_value(o).unwrap();
         v["ms"] = json!(started.elapsed().as_millis() as u64);
         return Ok(v);
@@ -187,8 +188,15 @@ async fn spot_check_inner(app: &AppHandle, shared: &Shared, cfg: Option<&LlmConf
             }
         }
     };
+    // The Spot check button asks for everything, and the document stays that way until the
+    // person moves to another field: accepting one suggestion must not hide the others.
+    let depth = {
+        let mut st = shared.lock().unwrap();
+        st.spot_full |= !args["auto"].as_bool().unwrap_or(false);
+        if st.spot_full { Depth::Full } else { Depth::Auto }
+    };
     let started = std::time::Instant::now();
-    let result = features::spotcheck::run(cfg, &text, &mut cache).await;
+    let result = features::spotcheck::run(cfg, &text, &mut cache, depth).await;
     let mut st = shared.lock().unwrap();
     st.spot_running = false;
     st.spot_cache = cache;
@@ -218,7 +226,7 @@ async fn spot_check_inner(app: &AppHandle, shared: &Shared, cfg: Option<&LlmConf
 /// Host-driven spot check: the host loop calls this once typing pauses, for
 /// any panel view (or a tucked panel). Errors go to the log, not the user.
 pub async fn spot_check_auto(app: AppHandle, shared: Shared, cfg: LlmConfig) {
-    if let Err(e) = spot_check_inner(&app, &shared, Some(&cfg), &json!({})).await {
+    if let Err(e) = spot_check_inner(&app, &shared, Some(&cfg), &json!({"auto": true})).await {
         log::warn!("auto spot check: {e}");
     }
 }
