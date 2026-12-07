@@ -124,6 +124,25 @@ note with Dismiss only. The note had no rewrite, and the model's split had not a
 * The product is now **GSpot** (bundle `GSpot.app`, same identifier `com.publik.grammarlama` so
   the Accessibility grant and settings carry over; crate, env vars and the publik slug unchanged).
 
+## Round 4 (2026-12-07): "the blue underline ones are too extensive and not like the Grammarly ones"
+
+A 69-word email with six wordy phrases had blue lines under all 69 words, because every Clarity
+suggestion spanned its whole sentence. `cargo test live_docs` prints what the app would show for
+each text in a file. On `tests/tuning/everyday.json` and `tests/tuning/corpus.json` (1331 words,
+qwen2.5:7b) the words under blue lines went from 393 to 110 with the automatic check.
+
+| Change | Where |
+|---|---|
+| **Wordy phrases come from the engine**, at once, each on its own words. Quotations are left alone. | `spotcheck::wordy_phrases`, `engine::wordy_rules` |
+| **A rewrite underlines what it changes.** One change of at most 8 words and 60 % of the sentence shows on those words (`SpotPhrase`); anything wider stays a sentence rewrite. | `narrow`, `alert_for` |
+| **The automatic check is calm** (`Depth::Auto`): the model sees only hedge stacks, sentences over 40 words with no clean split, and long passives with a named doer; one sentence rewrite per 8 sentences; no "remove this sentence". The Spot check button (`Depth::Full`) shows everything, and that document stays so until the person moves to another field. | `needs_model`, `calm`, `HostState::spot_full` |
+| **Two new guards.** A rewrite may bring in at most two content words of its own ("…we need to move the deadline" was the model's claim, not the writer's). No half sentences: neither "Because the room was booked." nor "Plans to announce it." | `content_added`, `fragment`, `stands_alone` |
+| **No fix, no underline.** Advice without a replacement stays in the panel. | `host.rs` |
+| **Not mistakes:** names ("Priya" → "Pica", "Sam" → "SAM"), chat words, swearing ("****"), one "just" or "I think". | `engine::word_fixes`, `RULES_OFF`, `delivery_rules` |
+
+Corpus score, matched by sentence: 60/63 = 95 %. Two of the misses are one sentence ("Because the
+venue…") whose expected split leaves a fragment; the app now offers nothing there.
+
 ## Gates (2026-10-15, qwen2.5:7b; the same numbers on the debug build and the signed bundle)
 
 | Gate | Result |

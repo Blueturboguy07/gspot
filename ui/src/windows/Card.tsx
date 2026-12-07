@@ -30,7 +30,7 @@ export function Card() {
   const to = alert.suggestions[0] ?? "";
   const long = to !== "" && alert.original.trim().split(/\s+/).length > 6;
   return (
-    <div ref={ref} className="ul-card">
+    <div ref={ref} className="ul-card" onClick={() => { ipc.cardClicked().catch(() => {}); }}>
       <div className="ul-card__title"><i style={{ background: COLORS[alert.category] }} />{alert.title}</div>
       <div className="ul-card__change">
         {long

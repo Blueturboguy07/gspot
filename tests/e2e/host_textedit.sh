@@ -108,7 +108,7 @@ else
   CY="$(echo "$S2" | jsonq 'round(d["card"]["rect"]["y"] + d["card"]["rect"]["h"]/2, 1)')"
   move_pointer "$CX" "$CY" || echo "  ----  pointer did not settle on the card (someone moved the mouse?)"
   sleep 1
-  if wait_for 'd["card"]["over_card"] and d["card"]["open"]' 3; then pass "pointer over the card keeps it open"; else fail "card did not stay open under the pointer: $(card)"; fi
+  if wait_for 'd["card"]["over_card"] and d["card"]["open"] is not None' 3; then pass "pointer over the card keeps it open"; else fail "card did not stay open under the pointer: $(card)"; fi
   move_pointer "$AWAY_X" "$AWAY_Y" || echo "  ----  pointer did not settle away from the field (someone moved the mouse?)"
   if wait_for 'd["card"]["open"] is None and not d["panel"]["card"]["visible"]' 3; then pass "the card closes after the pointer leaves"; else fail "card stuck open: $(card)"; fi
 
@@ -131,6 +131,10 @@ else
   move_pointer "$BX" "$BY"; probe /click "{\"x\": $BX, \"y\": $BY}" >/dev/null
   if wait_for 'd["doc"]["text"].startswith("I has the cat")' 5; then pass "a click on Accept fixes the word in TextEdit"; else fail "card Accept: $(probe /state | jsonq 'd["doc"]["text"][:30]') $(card)"; fi
   if wait_for 'd["status"]["frontmost_bid"] == "com.apple.TextEdit" and d["doc"]["active"]' 3; then pass "TextEdit stays in front after the click on the card"; else fail "in front after Accept: $(probe /state | jsonq 'd["status"]["frontmost"]')"; fi
+  # ... and the next key goes into the text.
+  LEN="$(probe /state | jsonq 'len(d["doc"]["text"])')"
+  osascript -e 'tell application "System Events" to keystroke "x"' >/dev/null 2>&1
+  if wait_for "len(d['doc']['text']) == $LEN + 1" 3; then pass "typing goes on in TextEdit without a click"; osascript -e 'tell application "System Events" to key code 51' >/dev/null 2>&1; sleep 0.6; else fail "the key after Accept did not reach TextEdit"; fi
   [ "$(probe /state | jsonq 'd["card"]["open"] is None')" = "True" ] && pass "the card is gone after Accept" || fail "card after Accept: $(card)"
   probe /mouse "{\"x\": $(echo "$M0" | jsonq 'd["x"]'), \"y\": $(echo "$M0" | jsonq 'd["y"]')}" >/dev/null
 fi

@@ -459,6 +459,19 @@ pub fn card_close(state: State<'_, Shared>) {
     state.lock().unwrap().card.close = true;
 }
 
+/// The card was clicked. On macOS a click on any of our windows brings GSpot to the front;
+/// hand the front back, so the person can type on. Windows keeps the focus where it was.
+#[tauri::command]
+pub fn card_clicked(state: State<'_, Shared>) {
+    let pid = state.lock().unwrap().doc.as_ref().map(|d| d.pid);
+    #[cfg(target_os = "macos")]
+    if let Some(pid) = pid {
+        crate::ax::activate_app(pid);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = pid;
+}
+
 #[tauri::command]
 pub fn open_url(url: String) {
     open_url_inner(&url);

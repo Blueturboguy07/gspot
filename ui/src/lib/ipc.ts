@@ -26,6 +26,7 @@ export const ipc = {
   permissionStatus: () => invoke<boolean>("permission_status"),
   cardSize: (id: string, w: number, h: number) => invoke<void>("card_size", { id, w, h }),
   cardClose: () => invoke<void>("card_close"),
+  cardClicked: () => invoke<void>("card_clicked"),
   openUrl: (url: string) => invoke<void>("open_url", { url }),
   publikStatus: () => invoke<PublikStatus>("publik_status"),
   publikAccept: () => invoke<PublikStatus>("publik_accept_disclosure"),
