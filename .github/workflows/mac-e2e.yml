@@ -73,7 +73,10 @@ jobs:
           printf '%s' '{"key":"pk_ci_fake","base_url":"http://127.0.0.1:47332/api/v1","install_id":"00000000-0000-4000-8000-000000000000","claim_url":"https://publikhq.com/claim/CI","choice":"own_key"}' > "$APPS/gspot.json"
           for _ in $(seq 1 20); do curl -s -o /dev/null http://127.0.0.1:47332/api/v1/wallet && break; sleep 1; done
           export PUBLIK_ORIGIN=http://127.0.0.1:47332 E2E_KEEP_LLM=1 IDLE_S=0 LOG="$PWD/out/gspot.log" SHOTS="$PWD/out"
-          tests/e2e/host_textedit.sh 2>&1 | tee out/host_textedit.txt
+          # To a file, not through a pipe: the Vite server outlives the script and would hold the pipe open.
+          rc=0; tests/e2e/host_textedit.sh > out/host_textedit.txt 2>&1 || rc=$?
+          cat out/host_textedit.txt
+          exit $rc
 
       - uses: actions/upload-artifact@v4
         if: always()

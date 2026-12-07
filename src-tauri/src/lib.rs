@@ -93,6 +93,7 @@ pub fn run() {
             commands::permission_status,
             commands::card_size,
             commands::card_close,
+            commands::card_clicked,
             commands::open_url,
             commands::quit_app,
             commands::ui_ready,

@@ -12,16 +12,24 @@ alerts = d.get("alerts", [])
 u16 = text.encode("utf-16-le")
 def sl(a, b): return u16[a * 2:b * 2].decode("utf-16-le")
 def action(a): return "remove" if a["suggestions"] and a["suggestions"][0] == "" else "rephrase"
+# A suggestion covers only the words that change, so it is matched by the sentence it sits in.
+def sentence(has):
+    i = text.index(has)
+    start = max((m.end() for m in re.finditer(r"[.!?]\s+|\n+", text) if m.end() <= i), default=0)
+    end = next((m.end() for m in re.finditer(r"[.!?](?=\s|$)|\n", text) if m.end() >= i + len(has)), len(text))
+    return len(text[:start].encode("utf-16-le")) // 2, len(text[:end].encode("utf-16-le")) // 2
+def applied(a, start, end): return sl(start, a["u16_start"]) + a["suggestions"][0] + sl(a["u16_end"], max(end, a["u16_end"]))
 hits = 0; checks = 0; notes = []
 for e in c["expect"]:
     checks += 1
-    matched = [a for a in alerts if e["has"] in a["original"]]
+    lo, hi = sentence(e["has"])
+    matched = [a for a in alerts if a["u16_start"] < hi and lo < a["u16_end"]]
     have = action(matched[0]) if matched else "keep"
     if have == e["action"]: hits += 1
     else: notes.append(f"'{e['has'][:24]}': want {e['action']} got {have}")
     if e.get("split"):
         checks += 1
-        out = matched[0]["suggestions"][0] if matched and matched[0]["suggestions"] else ""
+        out = applied(matched[0], lo, hi) if matched and matched[0]["suggestions"] else ""
         if len(re.findall(r"[.!?]+(?:\s|$)", out)) >= 2: hits += 1
         else: notes.append(f"'{e['has'][:24]}': rewrite is not a split: {out[:50]!r}")
 n_act = len(alerts)

@@ -13,8 +13,11 @@ back. The tab shows the current suggestion count. (Grammarly tucks into the righ
 tucks into the left. `dock_side` in Settings flips it.)
 
 * Correctness engine: [Harper](https://writewithharper.com) (`harper-core`, in-process, offline).
-  A sentence over 40 words gets a "Split the long sentence" card with a lossless split ready to accept;
-  the spot check (the model) replaces it with a better split when one passes the guards.
+  Wordy phrases are underlined on their own words ("in order to" → "to"). A sentence over 40 words
+  gets a lossless split, underlined at the joint only.
+* The card: a small window beside the underlined words (`src-tauri/src/hover.rs`). It opens when the
+  pointer rests on an underline. A click outside it, typing or scrolling closes it, and the underline
+  layer takes no clicks, so the text stays usable while a suggestion is up.
 * Text access: the macOS Accessibility API (focused field, selection, `AXBoundsForRange` geometry),
   and on Windows UI Automation (`src-tauri/src/uia.rs`: the focused Edit/Document element, its
   TextPattern text, selection and `GetBoundingRectangles` geometry). `src-tauri/src/platform.rs` is
@@ -38,7 +41,8 @@ tucks into the left. `dock_side` in Settings flips it.)
   is no local-model option; only the e2e rig points the app at Ollama, through the debug probe.
 * Spot check: sentence-level suggestions (make it concise, active voice, rephrase for clarity,
   remove a repeated or filler sentence) from the model, guarded so numbers, names and quotes
-  survive and clean prose is left alone. See `docs/SPOTCHECK.md`.
+  survive and clean prose is left alone. By itself it judges only sentences that are hard to read;
+  the Spot check button judges all of them. See `docs/SPOTCHECK.md`.
 * Plagiarism: web search through publik API when it is on (`POST /search`, one cent a search), your
   own Brave Search API key if you paste one in Settings, else a keyless chain (Brave HTML, Bing,
   DuckDuckGo); 7-gram overlap, APA/MLA/Chicago citations.
@@ -124,6 +128,9 @@ against the editor's own UI Automation rectangle, hover card, a real click on th
 Accept through the probe, the no-model spot check, the panel, the terminal skip, and uninstall. It
 saves a screenshot at each step and, with ffmpeg on the PATH, a desktop recording. It types and
 clicks, so it runs only on a disposable runner (the `windows` workflow).
+
+macOS: the `mac-e2e` workflow runs `tests/e2e/host_textedit.sh` on a GitHub runner for each pull
+request, with real clicks on an underlined word, behind the card and on Accept.
 
 The e2e scripts launch the debug binary with `GRAMMARLAMA_DEBUG_PORT=47331` and talk to a loopback
 probe (`/state`, `/accept`, `/feature`, `/lint`). `start_app` then points the app at the rig's Ollama
