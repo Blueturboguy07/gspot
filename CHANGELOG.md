@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.5 (2026-12-07)
+
+Fewer and shorter suggestions, and the suggestion card no longer blocks your text.
+
+- A blue underline marks only the words that change ("in order to" → "to"), not the whole sentence. A long sentence is marked only where it can be split.
+- By itself, GSpot rewrites a whole sentence only when the sentence is hard to read. The Spot check button still checks every sentence.
+- GSpot does not correct names, chat words or swear words. One "just" or "I think" in a sentence is fine.
+- A rewrite cannot add a new claim or leave half a sentence.
+- The suggestion card opens when the pointer rests on an underline. You can click and select the underlined text while the card is open. A click outside the card, typing or scrolling closes it.
+- macOS: after you click Accept or Dismiss on the card, you can type on. The app you write in stays in front.
+
 ## 0.2.4 (2026-11-20)
 
 After you sign in with publik, the app opens at once. The app asks you to get a plan only when your usage is at zero.
