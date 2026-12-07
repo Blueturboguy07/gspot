@@ -127,8 +127,10 @@ fn word_fixes(kind: LintKind, source: &[char], start: usize, original: &str, mut
         return Some(vec!["I'm".into()]);
     }
     if titlecase(original) {
-        // "Wendesday" is one slip from a name. "Globex" is one slip from an everyday word, so it is a name itself.
-        let close = fixes.first().map(|f| edits(original, f) == 1 && original.chars().count() >= 5 && !FstDictionary::curated().contains_exact_word_str(&f.to_lowercase())).unwrap_or(false);
+        // One slip from a name ("Wendesday"), or a long word one slip from an everyday one ("the Goverment"):
+        // a typo. A short word one slip from an everyday one ("Globex") is a name itself.
+        let letters = original.chars().count();
+        let close = fixes.first().map(|f| edits(original, f) == 1 && (letters >= 8 || (letters >= 5 && !FstDictionary::curated().contains_exact_word_str(&f.to_lowercase())))).unwrap_or(false);
         let named_elsewhere = || {
             let w: Vec<char> = original.chars().collect();
             source.windows(w.len()).enumerate().any(|(i, x)| i != start && x == w.as_slice() && inside_sentence(source, i))
@@ -542,6 +544,7 @@ mod tests {
         assert!(pairs("Priya sent it. We thanked Priya.").is_empty(), "a name seen inside a sentence is a name at the start too");
         // Real slips still count, a misspelled weekday included.
         assert!(pairs("We met on Wendesday at noon.").contains(&("Wendesday".into(), "Wednesday".into())));
+        assert!(pairs("We wrote to the Goverment about it.").contains(&("Goverment".into(), "Government".into())), "{:?}", pairs("We wrote to the Goverment about it."));
         assert!(pairs("Teh end is near.").contains(&("Teh".into(), "The".into())));
         assert!(pairs("I was no closer ot my goals.").contains(&("ot".into(), "to".into())), "{:?}", pairs("I was no closer ot my goals."));
         assert!(pairs("Now im keeping it open.").contains(&("im".into(), "I'm".into())));
