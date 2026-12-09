@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.6 (2026-12-09)
+
+GSpot works in Google Docs on macOS.
+
+- GSpot reads the text of a Google Docs document, underlines the mistakes and applies a fix when you click Accept.
+- The first time you open a document, GSpot turns on two Docs settings that it needs: braille support and screen magnifier support (Tools → Accessibility). Docs keeps these settings in your Google account. Docs looks the same as before.
+- The underlines sit under the words, also on lines far from the caret.
+- If a fix looks wrong in the document, press Cmd+Z to undo it.
+
 ## 0.2.5 (2026-12-07)
 
 Fewer and shorter suggestions, and the suggestion card no longer blocks your text.

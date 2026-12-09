@@ -77,26 +77,59 @@ mod mac {
 
         /// The focused editable element of another process, with its role.
         pub fn focused_editable(&self) -> Option<(Element, String)> {
-            let el = self.system.focused_element()?;
-            let role = el.role().unwrap_or_default();
-            if el.pid() != std::process::id() as i32 && is_editable(&el, &role) {
-                Some((el, role))
-            } else {
-                None
+            let own = std::process::id() as i32;
+            // The system-wide query sometimes answers nothing for a browser
+            // whose page has focus; ask the app in front directly then.
+            let el = self.system.focused_element().or_else(|| {
+                let (pid, _, _) = ax::frontmost_app()?;
+                if pid == own {
+                    return None;
+                }
+                let found = AXElement::application(pid).focused_element();
+                if found.is_none() {
+                    // A browser that has not built its page tree answers no focus:
+                    // ask it for the tree when the page in front is Google Docs.
+                    crate::gdocs::bootstrap(pid);
+                }
+                found
+            })?;
+            if el.pid() == own {
+                return None;
             }
+            let role = el.role().unwrap_or_default();
+            if is_editable(&el, &role) {
+                return Some((el, role));
+            }
+            // Google Docs with braille support off: the typing box is a plain group.
+            if crate::gdocs::is_docs(&el) {
+                return Some((el, "AXTextArea".to_string()));
+            }
+            crate::gdocs::bootstrap(el.pid());
+            None
         }
     }
 
     pub fn text(el: &Element) -> Option<String> {
-        el.string("AXValue")
+        let value = el.string("AXValue");
+        if crate::gdocs::is_docs(el) {
+            return Some(crate::gdocs::text(el, value.unwrap_or_default()));
+        }
+        value
     }
 
     /// `(location, length)` of the selection in UTF-16 units.
     pub fn selection(el: &Element) -> Option<(usize, usize)> {
-        el.range("AXSelectedTextRange")
+        let raw = el.range("AXSelectedTextRange")?;
+        if crate::gdocs::is_docs(el) {
+            return Some(crate::gdocs::selection(el, raw));
+        }
+        Some(raw)
     }
 
     pub fn replace_range(el: &Element, pid: i32, loc: usize, len: usize, replacement: &str, before: &str) -> anyhow::Result<crate::apply::ApplyResult> {
+        if crate::gdocs::is_docs(el) {
+            return crate::gdocs::replace_range(el, pid, loc, len, replacement, before);
+        }
         crate::apply::replace_range_ax(el, pid, loc, len, replacement, before)
     }
 
@@ -115,6 +148,12 @@ mod mac {
 
     /// The element's frame clipped to its scroll area and window.
     pub fn visible_frame(el: &AXElement, frame: Rect) -> Rect {
+        // Google Docs: the typing box is 1 pt tall; the editor pane is the page.
+        if crate::gdocs::is_docs(el) {
+            if let Some(v) = crate::gdocs::visible_frame(el) {
+                return v;
+            }
+        }
         let mut vis = frame;
         if let Some(sa) = el.enclosing_scroll_area() {
             if let Some(f) = sa.frame() {
@@ -135,6 +174,9 @@ mod mac {
 
     /// Screen rects (one per visual line) for a UTF-16 range.
     pub fn rects_for_range(el: &AXElement, loc: usize, len: usize) -> Vec<Rect> {
+        if crate::gdocs::is_docs(el) {
+            return crate::gdocs::rects_for_range(el, loc, len);
+        }
         let mut out = Vec::new();
         if len == 0 {
             return out;

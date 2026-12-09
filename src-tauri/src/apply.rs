@@ -23,7 +23,7 @@ pub struct ApplyResult {
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::replace_range_ax;
+pub use mac::{paste_text, replace_range_ax};
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -123,7 +123,8 @@ mod mac {
         Err(anyhow!("This app did not accept the replacement. Try editing it directly."))
     }
 
-    fn paste_text(text: &str) -> Result<()> {
+    /// Put `text` on the clipboard, press Cmd+V, then put the old clipboard text back.
+    pub fn paste_text(text: &str) -> Result<()> {
         use arboard::Clipboard;
         let mut cb = Clipboard::new()?;
         let saved = cb.get_text().ok();

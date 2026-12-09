@@ -7,6 +7,7 @@
 
 #![cfg(target_os = "macos")]
 
+use core_foundation::array::{CFArray, CFArrayRef};
 use core_foundation::base::{CFEqual, CFGetTypeID, CFHash, CFRange, CFRelease, CFRetain, CFType, CFTypeID, CFTypeRef, TCFType};
 use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::CFDictionary;
@@ -268,6 +269,61 @@ impl AXElement {
         }
     }
 
+    fn array(&self, name: &str) -> Option<CFArray<CFType>> {
+        let t = self.attr(name)?;
+        let r = t.as_CFTypeRef();
+        if unsafe { CFGetTypeID(r) } != CFArray::<CFType>::type_id() {
+            return None;
+        }
+        Some(unsafe { CFArray::wrap_under_get_rule(r as CFArrayRef) })
+    }
+
+    /// Child elements (`AXChildren`), empty when there are none.
+    pub fn children(&self) -> Vec<AXElement> {
+        let Some(arr) = self.array("AXChildren") else { return Vec::new() };
+        let ax_type = unsafe { AXUIElementGetTypeID() };
+        arr.iter()
+            .filter_map(|item| {
+                let r = item.as_CFTypeRef();
+                if unsafe { CFGetTypeID(r) } == ax_type {
+                    unsafe { CFRetain(r) };
+                    Some(AXElement(r))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// A list-of-strings attribute such as `AXDOMClassList` (Chromium).
+    pub fn string_list(&self, name: &str) -> Vec<String> {
+        let Some(arr) = self.array(name) else { return Vec::new() };
+        arr.iter().filter_map(|item| item.downcast::<CFString>().map(|s| s.to_string())).collect()
+    }
+
+    /// `AXStringForRange`: the text of a UTF-16 range in the element's own index space.
+    pub fn string_for_range(&self, loc: usize, len: usize) -> Option<String> {
+        let r = CFRange { location: loc as isize, length: len as isize };
+        let v = unsafe { AXValueCreate(K_AX_VALUE_CFRANGE, &r as *const CFRange as *const c_void) };
+        if v.is_null() {
+            return None;
+        }
+        let out = self.param_attr("AXStringForRange", v);
+        unsafe { CFRelease(v) };
+        out?.downcast::<CFString>().map(|s| s.to_string())
+    }
+
+    pub fn set_bool(&self, name: &str, value: bool) -> Result<(), i32> {
+        let key = CFString::new(name);
+        let v = if value { CFBoolean::true_value() } else { CFBoolean::false_value() };
+        let err = unsafe { AXUIElementSetAttributeValue(self.0, key.as_concrete_TypeRef(), v.as_CFTypeRef()) };
+        if err == 0 {
+            Ok(())
+        } else {
+            Err(err)
+        }
+    }
+
     /// The nearest ancestor scroll area, if any (bounded walk).
     pub fn enclosing_scroll_area(&self) -> Option<AXElement> {
         let mut cur = self.parent()?;
@@ -421,6 +477,56 @@ pub fn post_click(x: f64, y: f64) -> bool {
     let down = post_mouse(1, x, y);
     std::thread::sleep(std::time::Duration::from_millis(60));
     down && post_mouse(2, x, y)
+}
+
+/// Press and release one key with modifier flags (CGEventFlags) to the app in front.
+pub fn post_key(keycode: u16, flags: u64) {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventCreateKeyboardEvent(source: *const c_void, keycode: u16, keydown: bool) -> *mut c_void;
+        fn CGEventSetFlags(event: *mut c_void, flags: u64);
+        fn CGEventPost(tap: u32, event: *mut c_void);
+    }
+    const K_CG_HID_EVENT_TAP: u32 = 0;
+    for down in [true, false] {
+        unsafe {
+            let ev = CGEventCreateKeyboardEvent(null(), keycode, down);
+            if ev.is_null() {
+                return;
+            }
+            CGEventSetFlags(ev, flags);
+            CGEventPost(K_CG_HID_EVENT_TAP, ev);
+            CFRelease(ev);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// Type `text` into the app in front, one UTF-16 unit per key event (no modifiers).
+pub fn type_text(text: &str) {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventCreateKeyboardEvent(source: *const c_void, keycode: u16, keydown: bool) -> *mut c_void;
+        fn CGEventSetFlags(event: *mut c_void, flags: u64);
+        fn CGEventKeyboardSetUnicodeString(event: *mut c_void, length: std::os::raw::c_ulong, string: *const u16);
+        fn CGEventPost(tap: u32, event: *mut c_void);
+    }
+    const K_CG_HID_EVENT_TAP: u32 = 0;
+    for unit in text.encode_utf16() {
+        for down in [true, false] {
+            unsafe {
+                let ev = CGEventCreateKeyboardEvent(null(), 0, down);
+                if ev.is_null() {
+                    return;
+                }
+                CGEventSetFlags(ev, 0);
+                CGEventKeyboardSetUnicodeString(ev, 1, &unit);
+                CGEventPost(K_CG_HID_EVENT_TAP, ev);
+                CFRelease(ev);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(12));
+    }
 }
 
 fn post_mouse(kind: u32, x: f64, y: f64) -> bool {

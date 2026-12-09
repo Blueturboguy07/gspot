@@ -8,6 +8,7 @@ pub mod commands;
 pub mod debug_server;
 pub mod engine;
 pub mod features;
+pub mod gdocs;
 pub mod geom;
 pub mod history;
 pub mod host;
