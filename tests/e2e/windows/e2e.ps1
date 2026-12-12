@@ -489,6 +489,35 @@ try {
   if ($t) { Pass "panel tucks back behind the edge tab" "" } else { Fail "panel tucks" ((State).panel | ConvertTo-Json -Compress) }
   Stop-Process -Id $npw.Id -Force -ErrorAction SilentlyContinue
 
+  # Blind test r2, row 2: three Accepts in a row on one line. The first makes the line one letter
+  # longer; the next ones must still land on their own words (0.2.6 wrote "farther.Therer ... needtoo").
+  Start-Sleep -Milliseconds 600
+  $fixture2 = Join-Path $Out "fixture-accepts.txt"
+  $text2 = "I recieved your email yesterday and would definately like to dicuss it farther. Their is two things we need too fix."
+  [System.IO.File]::WriteAllText($fixture2, $text2)
+  $np = Start-Process notepad.exe -ArgumentList "`"$fixture2`"" -PassThru
+  $npw = Find-Window "notepad" 20
+  if ($npw) {
+    [void][W]::MoveWindow($npw.MainWindowHandle, 480, 60, 900, 520, $true)
+    Start-Sleep -Milliseconds 600
+    $editor = Find-Editor $npw.MainWindowHandle
+    Focus-Editor $npw $editor
+    $their = { param($s) @($s.alerts | Where-Object { $_.original -clike "Their*" -and @($_.suggestions).Count -gt 0 }) | Select-Object -First 1 }
+    $ready = Wait-Until { $s = State; if ($s.doc.text -like "*dicuss it*" -and (Alert-By "dicuss") -and (& $their $s) -and (Alert-By "too")) { return $s } } 30
+    if ($ready) {
+      $picked = @((Alert-By "dicuss"), (& $their (State)), (Alert-By "too"))
+      $want = $text2
+      foreach ($x in $picked) { $want = ([regex]("\b" + [regex]::Escape($x.original) + "\b")).Replace($want, [string]@($x.suggestions)[0], 1) }
+      $res = @(foreach ($x in $picked) { Probe "/accept" @{ id = $x.id } })
+      Start-Sleep -Milliseconds 800
+      $now = Get-EditorText $editor
+      $detail = "picked: $((@($picked) | ForEach-Object { "'$($_.original)'->'$(@($_.suggestions)[0])'" }) -join ', '); methods: $((@($res) | ForEach-Object { if ($_.error) { "error $($_.error)" } else { $_.method } }) -join ', '); text '$now'"
+      if ($now -eq $want) { Pass "three Accepts in a row land on their own words" $detail } else { Fail "three Accepts in a row land on their own words" "$detail; wanted '$want'" }
+      Shot "05b-notepad-three-accepts"
+    } else { Fail "three Accepts in a row" "alerts not ready: $((@((State).alerts) | ForEach-Object { $_.original }) -join ', ')" }
+    Stop-Process -Id $npw.Id -Force -ErrorAction SilentlyContinue
+  } else { Fail "Notepad opens for the Accept test" "no window" }
+
   # --- 5. WordPad (rich edit), if this Windows has it ----------------------------------
   $wordpad = "$env:ProgramFiles\Windows NT\Accessories\wordpad.exe"
   if (Test-Path $wordpad) {

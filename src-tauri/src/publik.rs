@@ -719,7 +719,7 @@ pub fn status(settings: &crate::settings::Settings) -> Value {
     let cta_url = if claimed { top_up_url } else { claim_url };
     let selected = settings.llm.provider == crate::settings::Provider::Publik;
     // A linked account at $0.00 with no plan can run nothing: the card must not say "ready"
-    // before the first refused request (blind test r2, row 26). A first credit is in the balance.
+    // before the first refused request (blind test r2, row 26). Any credit shows in the balance.
     let empty = claimed && plan_label.is_none() && balance.map(|b| b <= 0).unwrap_or(false);
     let state = match (&cred, l.disconnected, l.exhausted || empty, l.unreachable) {
         (None, ..) => "not_set_up",
