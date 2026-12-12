@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.8 (2026-12-12)
+
+The GSpot panel gets out of the way, and the Windows program has the name GSpot.
+
+- When you click in a different app, the panel folds to its small tab at the edge of the screen. To keep the panel open, turn on "Keep this panel open when I click in another app" in Settings.
+- Windows: the program file is GSpot.exe (before: grammarlama.exe). The update moves the Start menu, desktop and taskbar shortcuts to the new file.
+- Mac: after the "Open" question of macOS, the first click on "Sign in with publik" works.
+
 ## 0.2.7 (2026-12-12)
 
 GSpot reads web pages in Chrome on the Mac, and Accept in Windows Notepad puts each fix in the right place.
