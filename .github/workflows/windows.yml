@@ -155,9 +155,12 @@ jobs:
           $nsi = Get-ChildItem src-tauri/target/release/nsis -Recurse -Filter installer.nsi | Select-Object -First 1
           $lang = Get-ChildItem $nsi.DirectoryName -Filter English.nsh | Select-Object -First 1
           if (-not $lang -or -not (Select-String -Path $nsi.FullName -SimpleMatch "English.nsh" -Quiet)) { Write-Error "installer.nsi does not include English.nsh"; exit 1 }
-          if (-not (Select-String -Path $lang.FullName -SimpleMatch "is running. Click OK to close it." -Quiet)) { Write-Error "the installer has Tauri's own 'running' message, not GSpot's (src-tauri/nsis/English.nsh)"; exit 1 }
-          if (Select-String -Path $lang.FullName -SimpleMatch "Click OK to kill it" -Quiet) { Write-Error "the installer still says 'Click OK to kill it'"; exit 1 }
-          Select-String -Path $lang.FullName -Pattern "appRunningOkKill|deleteAppData" | ForEach-Object { Write-Host "installer string: $($_.Line)" }
+          # LangString lines only: the file's comment quotes Tauri's old text.
+          $strings = @(Select-String -Path $lang.FullName -Pattern '^LangString ' | ForEach-Object { $_.Line })
+          $kill = $strings | Where-Object { $_ -like 'LangString appRunningOkKill *' } | Select-Object -First 1
+          if (-not $kill -or $kill -notlike '*is running. Click OK to close it.*') { Write-Error "the installer has Tauri's own 'running' message, not GSpot's (src-tauri/nsis/English.nsh)"; exit 1 }
+          if ($strings | Where-Object { $_ -like '*Click OK to kill it*' }) { Write-Error "the installer still says 'Click OK to kill it'"; exit 1 }
+          $strings | Where-Object { $_ -match 'appRunningOkKill|deleteAppData' } | ForEach-Object { Write-Host "installer string: $_" }
           # Code signing: the installer, and (from a silent install on this runner) the app exe and
           # the uninstaller, each with a valid signature and a timestamp.
           if ($env:SIGNED -eq "true") {
