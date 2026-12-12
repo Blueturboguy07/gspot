@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # Sign, notarize and package the unsigned GSpot.app that the publik-build workflow makes
-# (artifact GSpot-macos-arm64-unsigned). Nothing opens a window: codesign, notarytool,
-# stapler and hdiutil only, so it is safe on a Mac someone is using.
+# (artifact GSpot-macos-universal-unsigned: one app for Apple silicon and Intel). Nothing opens a
+# window: codesign, notarytool, stapler and hdiutil only, so it is safe on a Mac someone is using.
 #
-# Usage: scripts/sign-ci-macos.sh <GSpot-unsigned-aarch64.app.zip> <out dir>
+# Usage: scripts/sign-ci-macos.sh <GSpot-unsigned-universal.app.zip> <out dir>
 # Env:   NOTARY_PROFILE (notarytool keychain profile, default "publik"),
 #        APPLE_SIGNING_IDENTITY (default: the Developer ID below),
 #        TAURI_SIGNING_PRIVATE_KEY(+_PASSWORD) or the "publik-update-key" keychain item
 #        (scripts/updater-pack-macos.sh; SKIP_UPDATER=1 skips the update bundle).
-# Out:   <out dir>/GSpot_<version>_aarch64.dmg (signed, notarized, stapled; the app inside too),
-#        <out dir>/GSpot_<version>_aarch64.app.tar.gz + .sig (the same stapled app, for the updater;
-#        see docs/updates.md).
+# Out:   <out dir>/GSpot_<version>_<arch>.dmg (signed, notarized, stapled; the app inside too),
+#        <out dir>/GSpot_<version>_<arch>.app.tar.gz + .sig (the same stapled app, for the updater;
+#        see docs/updates.md). <arch> comes from the main binary: "universal" for arm64 + x86_64
+#        (the release build), "aarch64" or "x64" for a one-processor build.
+#        The dmg window has the layout of src-tauri/dmg (scripts/make-dmg.sh).
 set -euo pipefail
 ZIP="${1:?unsigned app zip}"
 OUT="${2:?out dir}"
@@ -32,10 +34,16 @@ ditto -x -k "$ZIP" "$WORK/x"
 APP="$WORK/x/GSpot.app"
 [ -d "$APP" ] || { echo "No GSpot.app in $ZIP" >&2; exit 1; }
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
-echo "==> GSpot $VERSION: signing with $IDENTITY"
+MAIN="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
+# The same names as scripts/updater-pack-macos.sh gives the update bundle.
+case "$(lipo -archs "$APP/Contents/MacOS/$MAIN")" in
+  arm64) ARCH=aarch64 ;;
+  x86_64) ARCH=x64 ;;
+  *) ARCH=universal ;;
+esac
+echo "==> GSpot $VERSION ($(lipo -archs "$APP/Contents/MacOS/$MAIN")): signing with $IDENTITY"
 # Inner code first (any Mach-O file in the bundle other than the main executable: a helper, a
 # dylib), then the app itself. GSpot has one executable, so this loop normally signs nothing.
-MAIN="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
 find "$APP/Contents" -type f ! -path "$APP/Contents/MacOS/$MAIN" -print0 | while IFS= read -r -d '' f; do
   if file -b "$f" | grep -q "Mach-O"; then
     echo "    inner code: ${f#"$APP/"}"
@@ -58,13 +66,8 @@ if [ "${SKIP_UPDATER:-0}" != 1 ]; then
 fi
 
 echo "==> Building the dmg"
-STAGE="$WORK/stage"
-mkdir -p "$STAGE"
-cp -R "$APP" "$STAGE/GSpot.app"
-ln -s /Applications "$STAGE/Applications"
-DMG="$OUT/GSpot_${VERSION}_aarch64.dmg"
-rm -f "$DMG"
-hdiutil create -volname "GSpot" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+DMG="$OUT/GSpot_${VERSION}_${ARCH}.dmg"
+"$ROOT/scripts/make-dmg.sh" "$APP" "$DMG"
 codesign --force --sign "$IDENTITY" --timestamp "$DMG"
 echo "==> Notarizing the dmg"
 notarize "$DMG"

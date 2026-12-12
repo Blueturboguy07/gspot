@@ -40,7 +40,9 @@ APP=/Applications/GSpot.app
 BUNDLE_ID=com.publik.grammarlama
 EXE=grammarlama
 FEED=https://publikhq.com/api/updates/gspot/latest.json
-DMG="$WORK/dl/GSpot_${FROM}_aarch64.dmg"
+# The dmg name comes from the release's SHA256SUMS.txt: GSpot_<v>_aarch64.dmg up to 0.2.6,
+# GSpot_<v>_universal.dmg (Apple silicon and Intel) after it.
+DMG=""
 MNT=/Volumes/GSpot-proof
 PORT=47332
 MODE=update
@@ -100,10 +102,11 @@ check "the live feed announces $EXPECT" "$FEED version $FEED_V" test "$FEED_V" =
 
 # ---- 1. Download, Gatekeeper, install ---------------------------------------------------------
 mkdir -p "$WORK/dl"
+curl -fsSL "https://github.com/$REPO/releases/download/$FROM_TAG/SHA256SUMS.txt" -o "$WORK/dl/SHA256SUMS.txt"
+DMG="$WORK/dl/$(awk '/\.dmg$/ { print $2; exit }' "$WORK/dl/SHA256SUMS.txt")"
 URL="https://github.com/$REPO/releases/download/$FROM_TAG/$(basename "$DMG")"
 log "download $URL"
 curl -fsSL "$URL" -o "$DMG"
-curl -fsSL "https://github.com/$REPO/releases/download/$FROM_TAG/SHA256SUMS.txt" -o "$WORK/dl/SHA256SUMS.txt"
 check "the dmg is the release's (SHA256SUMS.txt)" "$(shasum -a 256 "$DMG" | cut -c1-16)…" \
   grep -q "^$(shasum -a 256 "$DMG" | cut -d' ' -f1)  $(basename "$DMG")\$" "$WORK/dl/SHA256SUMS.txt"
 # The quarantine flag a browser sets on a download.
@@ -337,7 +340,8 @@ note "consent prompts" "a runner cannot show a TCC consent prompt; the stored cs
 if [ "$MODE" = update ]; then
   # Only now, for the comparison: the release's own update bundle of $EXPECT.
   mkdir -p "$WORK/compare"
-  curl -fsSL "https://github.com/$REPO/releases/download/v$EXPECT/GSpot_${EXPECT}_aarch64.app.tar.gz" -o "$WORK/compare/new.app.tar.gz" &&
+  NEW_TGZ="$(curl -fsSL "https://github.com/$REPO/releases/download/v$EXPECT/SHA256SUMS.txt" | awk '/\.app\.tar\.gz$/ { print $2; exit }')"
+  curl -fsSL "https://github.com/$REPO/releases/download/v$EXPECT/$NEW_TGZ" -o "$WORK/compare/new.app.tar.gz" &&
     tar -xzf "$WORK/compare/new.app.tar.gz" -C "$WORK/compare"
   check "[after] the installed app is the $EXPECT release's app, byte for byte (CDHash)" "$(cdhash "$APP")" \
     test -n "$(cdhash "$APP")" -a "$(cdhash "$APP")" = "$(cdhash "$WORK/compare/GSpot.app")"

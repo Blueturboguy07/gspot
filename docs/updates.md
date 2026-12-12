@@ -39,7 +39,8 @@ update again.
 
 ## Cut a release
 
-One command on the release Mac does the whole release, for macOS arm64 and Windows x64:
+One command on the release Mac does the whole release, for macOS (one universal app: Apple silicon
+and Intel) and Windows x64:
 
 1. Set the new version in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`,
    `src-tauri/Cargo.lock` (the `grammarlama` entry) and `ui/package.json`. Add a `## <v>` section
@@ -54,11 +55,11 @@ The script (`scripts/publik-release.sh`):
 | Step | What |
 |---|---|
 | Checks | On `main`, clean tree, pushed. The version in every file above. Higher than the last release. Tag `v<v>` free. Developer ID identity, notary profile `publik`, update key in the keychain. 1.5 GB free. |
-| CI | Runs `publik-build.yml` (unsigned app) and `windows.yml` (installer and its `.sig`, unit tests, Windows e2e) on the commit and waits. A failed `windows.yml` test job is re-run once (the Edge test is flaky); the build job must pass. |
-| Mac | `scripts/sign-ci-macos.sh`: signs the app (inner code first, hardened runtime, `src-tauri/Entitlements.plist`) with `Developer ID Application: Mann Bellani (R5R3ZS54LV)`, notarizes and staples it, packs and signs the update bundle from the stapled app, builds the dmg, signs, notarizes and staples it. |
-| Feed | `latest.json` with absolute GitHub URLs (`scripts/updater-latest-json.mjs`), signed with the update key as `latest.json.sig`. `SHA256SUMS.txt`. |
-| Draft | Uploads the 8 files to a draft release `v<v>` and runs `mac-smoke.yml` on it. |
-| Verify | Downloads the draft back: the file list, the checksums, the feed and every signature with the app's public key (and that key is the last release's), the versions in Info.plist and in the Windows exe, `codesign`, `spctl` ("Notarized Developer ID"), `stapler`, the designated requirement against the last release, the publik app token (`~/.publik/gspot-app-token`) in the binary as in the last release. |
+| CI | Runs `publik-build.yml` (unsigned universal app: `--target universal-apple-darwin`) and `windows.yml` (installer and its `.sig`, code-signed when the Azure secrets exist, unit tests, Windows e2e) on the commit and waits. A failed `windows.yml` test job is re-run once (the Edge test is flaky); the build job must pass. |
+| Mac | `scripts/sign-ci-macos.sh`: signs the app (inner code first, hardened runtime, `src-tauri/Entitlements.plist`) with `Developer ID Application: Mann Bellani (R5R3ZS54LV)`, notarizes and staples it, packs and signs the update bundle from the stapled app, builds the dmg (`scripts/make-dmg.sh`, window layout of `src-tauri/dmg`), signs, notarizes and staples it. |
+| Feed | `latest.json` with absolute GitHub URLs (`scripts/updater-latest-json.mjs`): `darwin-aarch64` and `darwin-x86_64` both name the one universal bundle (same URL, same signature), plus `windows-x86_64`. Signed with the update key as `latest.json.sig`. `SHA256SUMS.txt`. |
+| Draft | Uploads the 8 files to a draft release `v<v>` and runs `mac-smoke.yml` on it twice: runner `macos-15` (Apple silicon) and `macos-15-intel` (Intel). Both must pass. |
+| Verify | Downloads the draft back: the file list, the checksums, the feed and every signature with the app's public key (and that key is the last release's), the versions in Info.plist and in the Windows exe, `lipo` (every Mach-O file has an arm64 and an x86_64 part), the dmg window files, `codesign`, `spctl` ("Notarized Developer ID"), `stapler`, the designated requirement against the last release, the publik app token (`~/.publik/gspot-app-token`) in the binary as in the last release, the Windows signature when `windows.yml` signed. |
 | Publish | Only when every check passed. Then the tag and every feed URL are checked. |
 
 Run the same command again after a failure. It reuses the CI runs of the commit, the files in
@@ -71,9 +72,46 @@ publik takes new releases in once a day at 10:00 UTC. Publish before 09:30 UTC t
 day's intake. Then run the live proof (below) from the old version to the new one.
 
 The steps by hand, if the script cannot run: `gh run download <publik-build run> -n
-GSpot-macos-arm64-unsigned -D in`, `scripts/sign-ci-macos.sh in/GSpot-unsigned-aarch64.app.zip out`,
+GSpot-macos-universal-unsigned -D in`, `scripts/sign-ci-macos.sh in/GSpot-unsigned-universal.app.zip out`,
 `gh run download <windows run> -n GSpot-windows-x64 -D out`, then `scripts/updater-latest-json.mjs`
-as in the script, a draft release with the 8 files, `mac-smoke.yml` on the draft, publish.
+as in the script, a draft release with the 8 files, `mac-smoke.yml` on the draft (both runners), publish.
+
+### File names and processors
+
+| File | Up to 0.2.6 | After 0.2.6 |
+|---|---|---|
+| Mac dmg | `GSpot_<v>_aarch64.dmg` (Apple silicon only) | `GSpot_<v>_universal.dmg` (Apple silicon and Intel) |
+| Mac update bundle | `GSpot_<v>_aarch64.app.tar.gz` | `GSpot_<v>_universal.app.tar.gz` |
+| Feed keys | `darwin-aarch64` | `darwin-aarch64` and `darwin-x86_64`, same URL and signature |
+
+publik reads the processor from the file name (`lib/asset-platform.ts`, `detectArch`): `aarch64`
+shows "macOS · Apple Silicon" on the download button, `universal` shows "macOS". So the name says
+`universal`, and neither the page nor the updater needs a processor check. The Tauri updater asks
+for `darwin-<arch>-app`, then `darwin-<arch>` (`aarch64` or `x86_64`). A copy of 0.2.6 or older
+on Apple silicon reads `darwin-aarch64` and updates to the universal app. Intel Macs had no GSpot
+before; they install the universal dmg once.
+
+### Dmg window
+
+`src-tauri/dmg/DS_Store` and `src-tauri/dmg/background.tiff` give the dmg window its background
+(an arrow and "Drag GSpot to Applications") and the two icon places. `scripts/make-dmg.sh` copies
+them in as `.DS_Store` and `.background.tiff` and runs `hdiutil`: no Finder window and no
+AppleScript on the release Mac. The `.DS_Store` finds the background through the volume name, so
+the volume name stays "GSpot". To change the layout, edit `scripts/dmg-layout/` (settings and
+background), run `publik-build.yml` with `dmg_layout=regenerate` (dmgbuild on the runner, no
+Finder), and commit the two files of its `GSpot-dmg-layout` artifact. Each `publik-build.yml` run
+opens the dmg in Finder on the runner and uploads a screenshot (`dmg-window.png`).
+
+### Windows code signing
+
+`windows.yml` signs with Azure Artifact Signing (`trusted-signing-cli`, as Iris) when all six
+repo secrets exist: `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID`,
+`AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE`. Tauri's
+`signCommand` then signs the app exe, the NSIS plugins, the uninstaller and the installer, and the
+updater `.sig` is made after that, from the final installer. The job installs the result silently
+and checks each signature and its timestamp. With none of the secrets the installer is unsigned and
+the job stays green; with only some of them the job stops. The artifact's `windows-signed.txt`
+says which, and the release notes follow it.
 
 `publik-build.yml` needs no update key. It makes the unsigned app only, and an update bundle of
 that app must never ship. The key is needed where the final files are made: the Windows build

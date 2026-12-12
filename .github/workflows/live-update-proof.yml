@@ -20,6 +20,11 @@ on:
       expect_version:
         description: Version the app must run after the live check (N+1, or N for "no update")
         required: true
+      macos_runner:
+        description: "macOS runner: macos-latest (Apple silicon) or macos-15-intel (Intel; from_tag must be a universal release, after 0.2.6)"
+        type: choice
+        options: [macos-latest, macos-15-intel]
+        default: macos-latest
 
 permissions:
   contents: read
@@ -30,8 +35,8 @@ env:
 
 jobs:
   macos:
-    name: macOS arm64 (macos-latest)
-    runs-on: macos-latest
+    name: macOS (${{ inputs.macos_runner || 'macos-latest' }})
+    runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
