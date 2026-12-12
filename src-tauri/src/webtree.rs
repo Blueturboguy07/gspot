@@ -107,8 +107,35 @@ pub fn ask_full(pid: i32) {
         return;
     }
     let r = AXElement::application(pid).set_bool("AXEnhancedUserInterface", true);
-    // Chrome answers an error code here and still turns the tree on a moment later.
+    // Chrome answers an error code here (-25208) and still turns the tree on a moment later.
     log::info!("web pages: full accessibility tree asked from pid {pid}: {r:?}");
+    // -25204 (cannot complete): the browser did not get the request, as when it is still
+    // starting (seen on a cloud Intel Mac: Chrome opened while GSpot ran, and GSpot never read
+    // its pages). Ask again at a later poll, at most RETRIES times.
+    if r == Err(CANNOT_COMPLETE) && retry_allowed(pid) {
+        if let Ok(mut done) = FULL.lock() {
+            done.retain(|p| *p != pid);
+        }
+    }
+}
+
+/// kAXErrorCannotComplete.
+const CANNOT_COMPLETE: i32 = -25204;
+/// Requests after a "cannot complete" answer, for each process.
+const RETRIES: u32 = 10;
+static TRIES: Mutex<Vec<(i32, u32)>> = Mutex::new(Vec::new());
+
+fn retry_allowed(pid: i32) -> bool {
+    let Ok(mut tries) = TRIES.lock() else { return false };
+    if let Some(t) = tries.iter_mut().find(|t| t.0 == pid) {
+        t.1 += 1;
+        return t.1 <= RETRIES;
+    }
+    if tries.len() >= 64 {
+        tries.remove(0);
+    }
+    tries.push((pid, 1));
+    true
 }
 
 /// The app in front, seen for the first time: a browser gets asked for its page tree, every
@@ -170,5 +197,15 @@ mod tests {
             assert!(!is_browser(app), "{app}");
         }
         assert!(!is_browser("com.google.Chromecast"), "a prefix must end at a dot");
+    }
+
+    #[test]
+    fn a_browser_that_could_not_take_the_request_is_asked_again_a_few_times() {
+        let pid = 999_001;
+        for _ in 0..RETRIES {
+            assert!(retry_allowed(pid));
+        }
+        assert!(!retry_allowed(pid), "at most RETRIES requests again");
+        assert!(retry_allowed(999_002), "each process has its own count");
     }
 }
