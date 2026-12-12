@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.9 (2026-12-12)
+
+Mac: GSpot moves itself to Applications, so it can update itself.
+
+- When GSpot runs from a folder that is not Applications (for example from the opened disk image, or from Downloads), it asks once at each start: "Move GSpot to Applications?" Click "Move to Applications", and GSpot moves there and starts again. Your sign-in stays, and macOS keeps GSpot's Accessibility permission. "Not now" leaves GSpot where it is.
+- A copy that runs from the opened disk image cannot update itself. Before, the update stopped with "Read-only file system (os error 30)". Now GSpot says in plain words to move GSpot to Applications, with a button that does it.
+
 ## 0.2.8 (2026-12-12)
 
 The GSpot panel gets out of the way, and the Windows program has the name GSpot.
