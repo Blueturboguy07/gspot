@@ -23,8 +23,9 @@ fn doc_snapshot(shared: &Shared) -> Option<(HostDoc, crate::platform::Element)> 
 pub fn accept_alert_inner(app: &AppHandle, shared: &Shared, id: &str, suggestion: usize) -> Result<crate::apply::ApplyResult, String> {
     let alert: Alert = {
         let st = shared.lock().unwrap();
-        st.alerts.iter().find(|a| a.id == id).cloned().ok_or("That suggestion is no longer available.")?
+        crate::host::find_alert(&st.alerts, id).cloned().ok_or("That suggestion is no longer available.")?
     };
+    let id = alert.id.as_str();
     let replacement = alert.suggestions.get(suggestion).cloned().ok_or("This suggestion has no automatic fix.")?;
     let (doc, el) = doc_snapshot(shared).ok_or("No text field is connected.")?;
     // The fix goes where the alert's words are now, never at an old position.

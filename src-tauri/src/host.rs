@@ -216,6 +216,23 @@ pub fn shift_alerts(list: &mut Vec<Alert>, start: usize, end: usize, replacement
     });
 }
 
+/// The alert that a card names. A card shown before a re-check can carry an id that the re-check
+/// replaced (the text was read again before the shift: Notepad in front, windows-2025 e2e); an
+/// engine id is "<stable hash>-<char start>", so the same mistake nearest to that place is taken.
+/// `locate` then checks its words in the text as it is now.
+pub fn find_alert<'a>(alerts: &'a [Alert], id: &str) -> Option<&'a Alert> {
+    if let Some(a) = alerts.iter().find(|a| a.id == id) {
+        return Some(a);
+    }
+    let (hash, start) = id.split_once('-')?;
+    let hash = u64::from_str_radix(hash, 16).ok()?;
+    let start: usize = start.parse().ok()?;
+    alerts
+        .iter()
+        .filter(|a| a.stable_hash == hash && a.start.abs_diff(start) <= 200)
+        .min_by_key(|a| a.start.abs_diff(start))
+}
+
 /// A re-check keeps the id of an alert whose words are where an earlier alert of the same kind
 /// was (after an Accept moved them): a card shown before the re-check still works.
 pub fn keep_ids(new: &mut [Alert], old: &[Alert]) {
@@ -644,6 +661,18 @@ mod tests {
         }
         assert_eq!(text, "I discuss it. There car is to fast.");
         assert!(list.is_empty());
+    }
+
+    #[test]
+    fn a_card_from_before_a_recheck_finds_its_mistake() {
+        let text = "I discuss it. Their car.";
+        let mut fresh = vec![alert("abc-14", text, "Their", "There")];
+        fresh[0].stable_hash = 0xabc;
+        fresh[0].id = "abc-14".into();
+        assert_eq!(find_alert(&fresh, "abc-13").map(|a| a.id.as_str()), Some("abc-14"), "the old id, one character earlier");
+        assert!(find_alert(&fresh, "abd-13").is_none(), "another mistake");
+        assert!(find_alert(&fresh, "abc-900").is_none(), "too far away");
+        assert!(find_alert(&fresh, "spot-1").is_none());
     }
 
     #[test]
