@@ -303,9 +303,11 @@ async fn publik_turn() -> (tokio::sync::SemaphorePermit<'static>, Option<tokio::
 }
 
 fn publik_body(cfg: &LlmConfig, system: &str, messages: &[Message], json: bool, temperature: f32, stream: bool) -> Value {
-    // Low reasoning: GSpot's tasks are short, and the reasoning tokens count against the cap.
     let mut body = json!({"model": cfg.model, "messages": with_system(system, messages), "temperature": temperature,
-        "max_tokens": publik_max_tokens(messages, stream), "reasoning_effort": "low"});
+        "max_tokens": publik_max_tokens(messages, stream)});
+    // Low reasoning on publik's tiers (their default is medium): GSpot's tasks are short, and the
+    // reasoning tokens count against the cap. A model named by vendor keeps its own default.
+    if cfg.model.starts_with("publik-") { body["reasoning_effort"] = json!("low"); }
     if json {
         body["response_format"] = json!({"type": "json_object"});
     }
