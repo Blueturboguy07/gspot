@@ -2,7 +2,7 @@
 //! categories, plus small rule-based Delivery/Engagement passes.
 
 use crate::textmap::TextMap;
-use harper_core::linting::{LintGroup, LintKind, Linter, Suggestion};
+use harper_core::linting::{LintGroup, LintKind, Suggestion};
 use harper_core::spell::{Dictionary, FstDictionary};
 use harper_core::{Dialect, Document};
 use regex::Regex;
