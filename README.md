@@ -53,9 +53,10 @@ See `docs/REVERSE-ENGINEERING.md` for what was learned from Grammarly Desktop an
 
 GSpot is listed on [publik](https://publikhq.com/gspot).
 
-**macOS** (Apple silicon):
+**macOS** 13 or later (Apple silicon and Intel: one app for both):
 
-1. Download `GSpot_<version>_aarch64.dmg` from the [latest GitHub release](https://github.com/Blueturboguy07/gspot/releases/latest).
+1. Download `GSpot_<version>_universal.dmg` from the [latest GitHub release](https://github.com/Blueturboguy07/gspot/releases/latest).
+   (Releases up to 0.2.6 have `GSpot_<version>_aarch64.dmg`, for Apple silicon only.)
 2. Open the dmg and drag GSpot to Applications.
 3. Open GSpot. The app is signed with a Developer ID and notarized by Apple, so macOS opens it without a warning.
 4. Grant Accessibility when asked, under System Settings, Privacy & Security, Accessibility.
@@ -63,8 +64,8 @@ GSpot is listed on [publik](https://publikhq.com/gspot).
 **Windows** (10 and 11, x64):
 
 1. Download `GSpot_<version>_x64-setup.exe` from the [latest GitHub release](https://github.com/Blueturboguy07/gspot/releases/latest).
-2. Run it. The installer is not code-signed yet, so SmartScreen may say "Windows protected your PC":
-   click **More info**, then **Run anyway**. It installs for your account only (no admin prompt) into
+2. Run it. An installer that is not code-signed (the release notes say which) can make SmartScreen
+   say "Windows protected your PC": click **More info**, then **Run anyway**. It installs for your account only (no admin prompt) into
    `%LOCALAPPDATA%\GSpot`, with a Start menu shortcut.
 3. Open GSpot. Windows needs no permission for it to read the text field you type in.
    (It cannot read apps that run as administrator unless GSpot does too.)

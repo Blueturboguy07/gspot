@@ -1,6 +1,8 @@
 # Opens a release's signed dmg on a clean macOS runner the way a download would be opened:
-# quarantine flag, Gatekeeper, copy to /Applications, start, debug probe. Screenshots are
-# uploaded as the "mac-smoke" artifact. Runs on GitHub, never on a desk Mac.
+# quarantine flag, Gatekeeper, copy to /Applications, start, debug probe, and the dmg window in
+# Finder. Screenshots are uploaded as the "mac-smoke-<runner>" artifact. Runs on GitHub, never on
+# a desk Mac. scripts/publik-release.sh runs it on the draft twice: runner macos-15 (Apple
+# silicon) and macos-15-intel (an Intel Mac: the x86_64 part of the universal app runs natively).
 name: mac-smoke
 
 on:
@@ -9,6 +11,11 @@ on:
       tag:
         description: Release tag whose dmg to test (a draft release works)
         required: true
+      runner:
+        description: "macos-15 (Apple silicon) or macos-15-intel (Intel)"
+        type: choice
+        options: [macos-15, macos-15-intel]
+        default: macos-15
 
 permissions:
   contents: write # read draft releases
@@ -20,9 +27,14 @@ env:
 
 jobs:
   smoke:
-    runs-on: macos-15
-    timeout-minutes: 20
+    name: smoke (${{ inputs.runner || 'macos-15' }})
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    timeout-minutes: 25
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/dmg-layout
+
       - name: Download the dmg
         env:
           GH_TOKEN: ${{ github.token }}
@@ -35,6 +47,10 @@ jobs:
           set -euo pipefail
           mkdir -p out
           DMG="$(ls dl/*.dmg | head -1)"
+          # The processor of this runner, and the parts of the app (the release app is universal).
+          MACHINE="$(uname -m)"
+          echo "runner: $MACHINE, macOS $(sw_vers -productVersion), translated: $(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" | tee out/machine.txt
+          case "${{ inputs.runner || 'macos-15' }}" in *intel*) [ "$MACHINE" = x86_64 ] ;; *) [ "$MACHINE" = arm64 ] ;; esac
           xattr -w com.apple.quarantine "0081;$(printf '%x' "$(date +%s)");Safari;" "$DMG"
           spctl -a -vv -t open --context context:primary-signature "$DMG" 2>&1 | tee out/spctl-dmg.txt
           xcrun stapler validate "$DMG"
@@ -46,6 +62,8 @@ jobs:
           spctl -a -vv -t exec /Applications/GSpot.app 2>&1 | tee out/spctl-app.txt
           grep -q "source=Notarized Developer ID" out/spctl-app.txt
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' /Applications/GSpot.app/Contents/Info.plist | tee out/version.txt
+          echo "app parts: $(lipo -archs /Applications/GSpot.app/Contents/MacOS/grammarlama)" | tee -a out/machine.txt
+          case " $(lipo -archs /Applications/GSpot.app/Contents/MacOS/grammarlama) " in *" $MACHINE "*) ;; *) echo "the app has no $MACHINE part"; exit 1 ;; esac
           # GSpot opens with "Sign in with publik" and waits for GET /wallet to say "claimed". The runner
           # has no publik account, so a fake publik answers on the next port, and a fake signed-in
           # credential (own key chosen) is written first. No real key or token is involved.
@@ -86,6 +104,8 @@ jobs:
             sleep 1
           done
           cat out/health.json; echo
+          # The process runs natively: an x86_64 process on Intel, an arm64 one on Apple silicon.
+          echo "gspot process: $(ps -o pid=,comm= -p "$(cat out/pid)")" | tee -a out/machine.txt
 
       - name: Probe checks
         run: |
@@ -112,8 +132,15 @@ jobs:
           kill "$(cat out/pid)" || true
           kill "$(cat out/fake-pid)" || true
 
+      # The dmg window as a user sees it (blind-test row #35): background, arrow, the two icons.
+      # A screenshot only, for the record; the release script checks the layout files themselves.
+      - name: Dmg window in Finder
+        continue-on-error: true
+        timeout-minutes: 3
+        run: bash scripts/dmg-layout/check.sh "$(ls dl/*.dmg | head -1)" out
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: mac-smoke
+          name: mac-smoke-${{ inputs.runner || 'macos-15' }}
           path: out/

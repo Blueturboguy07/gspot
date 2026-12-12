@@ -1,6 +1,10 @@
-# Builds the GSpot Windows installer (NSIS, x64, not code-signed) and its updater signature
-# (<installer>.sig, made with the TAURI_SIGNING_PRIVATE_KEY secret; docs/updates.md), and tests it on clean
-# Windows runners: install, start, connect to Notepad / WordPad / an Edge text area,
+# Builds the GSpot Windows installer (NSIS, x64) and its updater signature (<installer>.sig, made
+# with the TAURI_SIGNING_PRIVATE_KEY secret; docs/updates.md).
+# Code signing: Azure Artifact Signing when all six AZURE_* secrets exist (the app exe, the NSIS
+# plugins, the uninstaller and the installer; the updater .sig is made after that, from the final
+# signed installer). Without them the installer is unsigned and the build stays green. The
+# artifact says which: windows-signed.txt ("true" or "false").
+# Then it tests the installer on clean Windows runners: install, start, connect to Notepad / WordPad / an Edge text area,
 # underline, hover, accept, panel, terminal skip, uninstall. Screenshots, a desktop
 # recording and the results table are uploaded as the "e2e-<os>" artifacts.
 # This workflow never creates a release.
@@ -72,8 +76,39 @@ jobs:
         working-directory: src-tauri
         run: cargo test --locked
 
+      # Azure Artifact Signing: the same six secrets and the same tool (trusted-signing-cli) as Iris
+      # (Blueturboguy07/iris, .github/workflows/iris-release.yml). All six set: sign. None set:
+      # unsigned, green. Some set: stop, so a half-set account never ships an unsigned build silently.
+      - name: Code signing setup (only when the Azure secrets exist)
+        id: signing
+        shell: pwsh
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+        run: |
+          $names = @("AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET", "AZURE_TENANT_ID", "AZURE_SIGNING_ENDPOINT", "AZURE_SIGNING_ACCOUNT", "AZURE_SIGNING_PROFILE")
+          $missing = @($names | Where-Object { -not [Environment]::GetEnvironmentVariable($_) })
+          if ($missing.Count -eq $names.Count) {
+            Write-Host "No Azure signing secrets: the installer stays unsigned."
+            "signed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            exit 0
+          }
+          if ($missing.Count -gt 0) { Write-Error "Azure signing secrets missing: $($missing -join ', '). Set all six or none."; exit 1 }
+          cargo install trusted-signing-cli --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Tauri runs this for the app exe, the NSIS plugins, the uninstaller and the installer.
+          # A config file, not a JSON argument: no quoting through PowerShell.
+          $config = @{ bundle = @{ windows = @{ signCommand = @{ cmd = "trusted-signing-cli"; args = @("-e", $env:AZURE_SIGNING_ENDPOINT, "-a", $env:AZURE_SIGNING_ACCOUNT, "-c", $env:AZURE_SIGNING_PROFILE, "-d", "GSpot", "%1") } } } }
+          $config | ConvertTo-Json -Depth 8 | Set-Content -Path "$env:RUNNER_TEMP\sign.conf.json" -Encoding utf8
+          "signed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
       # The publik app token is compiled in (src/publik.rs, option_env!), as on macOS.
-      # With the update key, tauri build also writes <installer>.sig (createUpdaterArtifacts).
+      # With the update key, tauri build also writes <installer>.sig (createUpdaterArtifacts), after
+      # the installer is signed, so the .sig is over the final file.
       - name: Build the installer
         working-directory: src-tauri
         shell: pwsh
@@ -81,16 +116,23 @@ jobs:
           PUBLIK_APP_TOKEN: ${{ secrets.PUBLIK_APP_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          SIGNED: ${{ steps.signing.outputs.signed }}
         run: |
           if (-not $env:PUBLIK_APP_TOKEN) { Write-Error "The PUBLIK_APP_TOKEN secret is not set. The build would have no publik API."; exit 1 }
           if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { Write-Error "The TAURI_SIGNING_PRIVATE_KEY secret is not set. The installer would have no updater signature."; exit 1 }
-          & ..\ui\node_modules\.bin\tauri.cmd build --bundles nsis
+          $extra = @()
+          if ($env:SIGNED -eq "true") { $extra = @("--config", "$env:RUNNER_TEMP\sign.conf.json") }
+          & ..\ui\node_modules\.bin\tauri.cmd build --bundles nsis @extra
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Check and checksum the installer
         shell: pwsh
         env:
           PUBLIK_APP_TOKEN: ${{ secrets.PUBLIK_APP_TOKEN }}
+          SIGNED: ${{ steps.signing.outputs.signed }}
         run: |
           $exe = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
           if (-not $exe) { Write-Error "no installer was built"; exit 1 }
@@ -109,8 +151,36 @@ jobs:
           $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
           node scripts/updater-latest-json.mjs --version $version --base-url "https://github.com/${{ github.repository }}/releases/download/v$version/" --platform "windows-x86_64=$($exe.FullName)" --out "$env:RUNNER_TEMP/latest-check.json"
           if ($LASTEXITCODE -ne 0) { Write-Error "the updater signature does not verify"; exit 1 }
+          # The installer's strings (blind-test row #31): makensis read GSpot's English.nsh.
+          $nsi = Get-ChildItem src-tauri/target/release/nsis -Recurse -Filter installer.nsi | Select-Object -First 1
+          $lang = Get-ChildItem $nsi.DirectoryName -Filter English.nsh | Select-Object -First 1
+          if (-not $lang -or -not (Select-String -Path $nsi.FullName -SimpleMatch "English.nsh" -Quiet)) { Write-Error "installer.nsi does not include English.nsh"; exit 1 }
+          # LangString lines only: the file's comment quotes Tauri's old text.
+          $strings = @(Select-String -Path $lang.FullName -Pattern '^LangString ' | ForEach-Object { $_.Line })
+          $kill = $strings | Where-Object { $_ -like 'LangString appRunningOkKill *' } | Select-Object -First 1
+          if (-not $kill -or $kill -notlike '*is running. Click OK to close it.*') { Write-Error "the installer has Tauri's own 'running' message, not GSpot's (src-tauri/nsis/English.nsh)"; exit 1 }
+          if ($strings | Where-Object { $_ -like '*Click OK to kill it*' }) { Write-Error "the installer still says 'Click OK to kill it'"; exit 1 }
+          $strings | Where-Object { $_ -match 'appRunningOkKill|deleteAppData' } | ForEach-Object { Write-Host "installer string: $_" }
+          # Code signing: the installer, and (from a silent install on this runner) the app exe and
+          # the uninstaller, each with a valid signature and a timestamp.
+          if ($env:SIGNED -eq "true") {
+            $dir = Join-Path $env:RUNNER_TEMP "signed-install"
+            $p = Start-Process -FilePath $exe.FullName -ArgumentList "/S", "/D=$dir" -Wait -PassThru
+            if ($p.ExitCode -ne 0) { Write-Error "silent install for the signature check failed ($($p.ExitCode))"; exit 1 }
+            $files = @($exe.FullName) + @(Get-ChildItem $dir -Filter *.exe | ForEach-Object { $_.FullName })
+            foreach ($f in $files) {
+              $a = Get-AuthenticodeSignature $f
+              Write-Host "signature: $(Split-Path $f -Leaf): $($a.Status), $($a.SignerCertificate.Subject), timestamp: $([bool]$a.TimeStamperCertificate)"
+              if ($a.Status -ne "Valid" -or -not $a.TimeStamperCertificate) { Write-Error "$(Split-Path $f -Leaf) has no valid, timestamped signature"; exit 1 }
+            }
+            if (@($files).Count -lt 3) { Write-Error "the install has no app exe and uninstaller to check"; exit 1 }
+            Start-Process -FilePath (Join-Path $dir "uninstall.exe") -ArgumentList "/S" -Wait | Out-Null
+          } else {
+            Write-Host "not code-signed (no Azure signing secrets)"
+          }
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item $exe.FullName, $sig dist/
+          $(if ($env:SIGNED -eq "true") { "true" } else { "false" }) | Set-Content dist/windows-signed.txt -NoNewline
           Get-FileHash dist/*.exe -Algorithm SHA256 | ForEach-Object { "{0}  {1}" -f $_.Hash.ToLower(), (Split-Path $_.Path -Leaf) } | Tee-Object dist/SHA256SUMS-windows.txt
 
       - uses: actions/upload-artifact@v4

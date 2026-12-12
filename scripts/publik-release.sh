@@ -6,21 +6,26 @@
 # Before it: put <version> in src-tauri/tauri.conf.json, src-tauri/Cargo.toml, src-tauri/Cargo.lock
 # and ui/package.json, add a "## <version>" section to CHANGELOG.md, commit, push to main.
 #
-# What it does, for macOS arm64 and Windows x64:
+# What it does, for macOS (ONE universal app: Apple silicon and Intel) and Windows x64:
 #  1. Checks: on main, clean tree, pushed; the version in every file; higher than the last
 #     release; the tag is free; the Developer ID, the notary profile and the update key are there.
-#  2. Runs publik-build.yml (unsigned Mac app) and windows.yml (installer + its updater .sig, unit
-#     tests, e2e) on that commit and waits. A failed windows.yml test job is re-run once (its Edge
-#     test is known to be flaky); the build job itself must pass.
-#  3. Downloads the unsigned app and the installer (checked against the CI checksum).
+#  2. Runs publik-build.yml (unsigned universal Mac app) and windows.yml (installer + its updater
+#     .sig, code-signed when the Azure secrets exist, unit tests, e2e) on that commit and waits.
+#     A failed windows.yml test job is re-run once (its Edge test is known to be flaky); the build
+#     job itself must pass.
+#  3. Downloads the unsigned app (arm64 + x86_64) and the installer (checked against the CI checksum).
 #  4. scripts/sign-ci-macos.sh: signs the app (inner code first, hardened runtime,
 #     src-tauri/Entitlements.plist) with the Developer ID, notarizes and staples it, packs and signs
-#     the update bundle from the stapled app, builds the dmg, signs, notarizes and staples it.
-#  5. Writes latest.json (absolute GitHub URLs) and signs it with the update key (latest.json.sig).
-#  6. Uploads everything to a DRAFT release, and runs mac-smoke.yml on the draft.
+#     the update bundle from the stapled app, builds the dmg (window layout of src-tauri/dmg),
+#     signs, notarizes and staples it.
+#  5. Writes latest.json (absolute GitHub URLs; darwin-aarch64 and darwin-x86_64 both name the one
+#     universal update bundle) and signs it with the update key (latest.json.sig).
+#  6. Uploads everything to a DRAFT release, and runs mac-smoke.yml on the draft twice: on an
+#     Apple silicon runner (macos-15) and on an Intel runner (macos-15-intel). Both must pass.
 #  7. Downloads the draft back and verifies it: asset list, checksums, the feed and every
-#     signature with the app's public key, versions (Info.plist, exe), codesign, spctl, stapler,
-#     the designated requirement against the last release, the publik app token.
+#     signature with the app's public key, versions (Info.plist, exe), lipo (x86_64 + arm64),
+#     the dmg window layout, codesign, spctl, stapler, the designated requirement against the
+#     last release, the publik app token, the Windows signature when windows.yml signed.
 #  8. Publishes, then checks the tag and every feed URL.
 #
 # Run the same command again after a failure: it reuses the CI runs of the commit, the files in
@@ -52,9 +57,15 @@ PROFILE="${NOTARY_PROFILE:-publik}"
 SERVICE="${UPDATE_KEY_SERVICE:-publik-update-key}"
 TOKEN_FILE="$HOME/.publik/gspot-app-token"
 WORK="${PUBLIK_RELEASE_WORK:-$ROOT/.release/$TAG}"
-DMG="${APP}_${V}_aarch64.dmg"
+# One universal Mac app: the file names say "universal", so publik's page shows "macOS" (not
+# "Apple silicon") and the feed lists the same bundle for both Mac processors.
+DMG="${APP}_${V}_universal.dmg"
 EXE="${APP}_${V}_x64-setup.exe"
-TGZ="${APP}_${V}_aarch64.app.tar.gz"
+TGZ="${APP}_${V}_universal.app.tar.gz"
+MAC_ZIP=GSpot-unsigned-universal.app.zip
+MAC_ARTIFACT=GSpot-macos-universal-unsigned
+# The Intel smoke test of the draft (mac-smoke.yml input "runner").
+SMOKE_RUNNERS=(macos-15 macos-15-intel)
 ASSETS=("$DMG" "$EXE" "$TGZ" "$TGZ.sig" "$EXE.sig" latest.json latest.json.sig SHA256SUMS.txt)
 
 say() { printf '\n==> %s\n' "$*"; }
@@ -69,6 +80,25 @@ plist() { /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist"; }
 sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
 dr() { codesign -d -r- "$1" 2>&1 | sed -n 's/^designated => //p'; }
 stapled() { xcrun stapler validate "$1" >/dev/null 2>&1; }
+# The processor parts of a Mach-O file, sorted: "arm64 x86_64" for the universal app.
+archs() { lipo -archs "$1" 2>/dev/null | tr ' ' '\n' | sort | xargs; }
+# Every Mach-O file of an app has an arm64 and an x86_64 part.
+all_universal() {
+  local f n=0
+  while IFS= read -r -d '' f; do
+    file -b "$f" | grep -q "Mach-O" || continue
+    n=$((n + 1))
+    [ "$(archs "$f")" = "arm64 x86_64" ] || { echo "        ${f#"$1/"}: $(archs "$f")"; return 1; }
+  done < <(find "$1/Contents" -type f -print0)
+  [ "$n" -ge 1 ]
+}
+# A Windows exe with an Authenticode signature (a certificate table in the PE header).
+pe_signed() {
+  node -e 'const b = require("fs").readFileSync(process.argv[1]); const pe = b.readUInt32LE(0x3c);
+    if (b.toString("latin1", pe, pe + 4) !== "PE\0\0") process.exit(2);
+    const opt = pe + 24; const dirs = opt + (b.readUInt16LE(opt) === 0x20b ? 112 : 96);
+    process.exit(b.readUInt32LE(dirs + 4 * 8 + 4) > 0 ? 0 : 1);' "$1"
+}
 
 [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "the version must be x.y.z, not $V"
 for t in gh git node npm xcrun codesign hdiutil security shasum spctl ditto tar unzip file curl; do
@@ -269,6 +299,10 @@ finish_run() {
 IN="$WORK/in"
 OUT="$WORK/out"
 mkdir -p "$IN" "$OUT"
+# windows.yml writes windows-signed.txt into its artifact: "true" when the Azure secrets signed the
+# app exe, the uninstaller and the installer.
+windows_signed() { [ "$(tr -d '\r\n ' < "$OUT/windows-signed.txt" 2>/dev/null)" = true ]; }
+windows_signed_word() { if windows_signed; then echo "signed (Azure Artifact Signing)"; else echo "not signed (no Azure signing secrets)"; fi; }
 have_all_assets() {
   local names
   names="$(ghr release view "$TAG" -R "$REPO" --json assets -q '.assets[] | select(.state == "uploaded") | .name' 2>/dev/null | sort)"
@@ -295,17 +329,22 @@ if [ "$RSTATE" != published ]; then
     (cd "$OUT" && tr -d '\r' < SHA256SUMS-windows.txt | shasum -a 256 -c - >/dev/null) || die "the Windows installer does not match the CI checksum"
     [ -f "$OUT/$EXE" ] && [ -f "$OUT/$EXE.sig" ] || die "the windows.yml artifact has no $EXE and $EXE.sig"
     ok "$EXE and its .sig (checksum as built by CI)"
-    [ -f "$IN/GSpot-unsigned-aarch64.app.zip" ] || ghr run download "$MAC_RUN" -R "$REPO" -n GSpot-macos-arm64-unsigned -D "$IN"
-    unzip -p "$IN/GSpot-unsigned-aarch64.app.zip" GSpot.app/Contents/Info.plist > "$IN/Info.plist"
+    note "Windows code signing: $(windows_signed_word)"
+    [ -f "$IN/$MAC_ZIP" ] || ghr run download "$MAC_RUN" -R "$REPO" -n "$MAC_ARTIFACT" -D "$IN"
+    unzip -p "$IN/$MAC_ZIP" GSpot.app/Contents/Info.plist > "$IN/Info.plist"
     [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$IN/Info.plist")" = "$V" ] || die "the CI app is not version $V"
-    ok "GSpot-unsigned-aarch64.app.zip (version $V)"
+    unzip -p "$IN/$MAC_ZIP" "GSpot.app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$IN/Info.plist")" > "$IN/main-binary"
+    [ "$(archs "$IN/main-binary")" = "arm64 x86_64" ] || die "the CI app is not universal: $(archs "$IN/main-binary")"
+    rm -f "$IN/main-binary"
+    ok "$MAC_ZIP (version $V, arm64 + x86_64)"
 
     say "Sign, notarize and staple the Mac app; update bundle; dmg"
     if [ -f "$OUT/$DMG" ] && [ -f "$OUT/$TGZ" ] && [ -f "$OUT/$TGZ.sig" ]; then
       note "already done in $OUT"
     else
       rm -f "$OUT/$DMG" "$OUT/$TGZ" "$OUT/$TGZ.sig" "$OUT/latest.json" "$OUT/latest.json.sig"
-      with_update_key "$ROOT/scripts/sign-ci-macos.sh" "$IN/GSpot-unsigned-aarch64.app.zip" "$OUT"
+      with_update_key "$ROOT/scripts/sign-ci-macos.sh" "$IN/$MAC_ZIP" "$OUT"
+      [ -f "$OUT/$DMG" ] && [ -f "$OUT/$TGZ" ] || die "sign-ci-macos.sh made no $DMG and $TGZ"
     fi
 
     say "Feed and checksums"
@@ -314,8 +353,10 @@ if [ "$RSTATE" != published ]; then
     [ -s "$WORK/changes.md" ] || die "the CHANGELOG.md section of $V is empty"
     if [ ! -f "$OUT/latest.json" ]; then
       printf '%s %s: %s\n' "$APP" "$V" "$(sed -n '1p' "$WORK/changes.md")" > "$WORK/feed-notes.txt"
+      # The Tauri updater looks for darwin-<arch>-app, then darwin-<arch>: both Mac keys name the
+      # one universal bundle (same url, same signature).
       node scripts/updater-latest-json.mjs --version "$V" --base-url "$BASE_URL" \
-        --platform "darwin-aarch64=$OUT/$TGZ" --platform "windows-x86_64=$OUT/$EXE" \
+        --platform "darwin-aarch64=$OUT/$TGZ" --platform "darwin-x86_64=$OUT/$TGZ" --platform "windows-x86_64=$OUT/$EXE" \
         --notes-file "$WORK/feed-notes.txt" --out "$OUT/latest.json"
       rm -f "$OUT/latest.json.sig"
     fi
@@ -331,16 +372,22 @@ if [ "$RSTATE" != published ]; then
     {
       cat "$WORK/changes.md"
       printf '\n## Downloads\n\n| System | File |\n|---|---|\n'
-      printf '| macOS 13 or later, Apple silicon | `%s` (signed with a Developer ID, notarized by Apple) |\n' "$DMG"
-      printf '| Windows 10 and 11, x64 | `%s` (not code-signed yet) |\n\n' "$EXE"
+      printf '| macOS 13 or later, Apple silicon and Intel | `%s` (one app for both, signed with a Developer ID, notarized by Apple) |\n' "$DMG"
+      if windows_signed; then
+        printf '| Windows 10 and 11, x64 | `%s` (code-signed with Azure Artifact Signing) |\n\n' "$EXE"
+      else
+        printf '| Windows 10 and 11, x64 | `%s` (not code-signed yet) |\n\n' "$EXE"
+      fi
       printf '`SHA256SUMS.txt` has the checksums of the dmg, the Windows installer and the macOS update bundle.\n\n'
       printf '## Updates\n\nGSpot 0.2.2 and later install this version themselves after publik approves the release. '
       printf 'Every update is signed with the publik update key, and GSpot checks the signature and the version before it installs anything.\n\n'
       printf '## Update files\n\nThese files are for the updater. You do not need to download them.\n\n'
       printf -- '- `latest.json`: the update feed. publik serves it at `https://publikhq.com/api/updates/gspot/latest.json` after it approves this release. `latest.json.sig` is its signature.\n'
-      printf -- '- `%s` and `.sig`: the macOS update (the same notarized app as in the dmg).\n' "$TGZ"
+      printf -- '- `%s` and `.sig`: the macOS update for Apple silicon and Intel (the same notarized app as in the dmg).\n' "$TGZ"
       printf -- '- `%s.sig`: the signature of the Windows installer.\n\n' "$EXE"
-      printf '## Windows\n\nThe installer is not code-signed yet. Windows SmartScreen can show "Windows protected your PC". Click "More info", then "Run anyway".\n\n'
+      if ! windows_signed; then
+        printf '## Windows\n\nThe installer is not code-signed yet. Windows SmartScreen can show "Windows protected your PC". Click "More info", then "Run anyway".\n\n'
+      fi
       printf '## Built and tested\n\n'
       printf -- '- Windows installer, unit tests and the Windows end-to-end test: https://github.com/%s/actions/runs/%s\n' "$REPO" "$WIN_RUN"
       printf -- '- macOS app (unsigned, then signed and notarized on the release Mac with `scripts/publik-release.sh`): https://github.com/%s/actions/runs/%s\n' "$REPO" "$MAC_RUN"
@@ -362,21 +409,33 @@ if [ "$RSTATE" != published ]; then
     fi
   fi
 
-  say "mac-smoke.yml on the draft"
+  # The same dmg on an Apple silicon runner and on an Intel runner (both start at once).
+  say "mac-smoke.yml on the draft: ${SMOKE_RUNNERS[*]}"
   DMG_DIGEST="$(ghr release view "$TAG" -R "$REPO" --json assets -q ".assets[] | select(.name == \"$DMG\") | .digest")"
-  SMOKE="$(get_state "smoke_$DMG_DIGEST")"
-  if [ -z "$SMOKE" ] || [ "$(run_field "$SMOKE" conclusion)" != success ]; then
-    SMOKE="$(start_run mac-smoke.yml -f "tag=$TAG")"
-    echo "    started mac-smoke.yml: https://github.com/$REPO/actions/runs/$SMOKE"
-    wait_run "$SMOKE"
-    [ "$RUN_CONCLUSION" = success ] || die "mac-smoke.yml failed on the draft: https://github.com/$REPO/actions/runs/$SMOKE"
-    set_state "smoke_$DMG_DIGEST" "$SMOKE"
-  fi
-  ok "mac-smoke.yml: https://github.com/$REPO/actions/runs/$SMOKE"
-  if [ -f "$WORK/release-notes.md" ] && ! grep -q "actions/runs/$SMOKE" "$WORK/release-notes.md"; then
-    printf -- '- macOS: a clean GitHub macOS runner opens the notarized dmg of this release as a download, passes Gatekeeper, installs and starts the app: https://github.com/%s/actions/runs/%s\n' "$REPO" "$SMOKE" >> "$WORK/release-notes.md"
-    gh release edit "$TAG" -R "$REPO" --notes-file "$WORK/release-notes.md" >/dev/null
-  fi
+  SMOKES=()
+  for r in "${SMOKE_RUNNERS[@]}"; do
+    SMOKE="$(get_state "smoke_${r}_$DMG_DIGEST")"
+    if [ -z "$SMOKE" ] || [ "$(run_field "$SMOKE" conclusion)" != success ]; then
+      SMOKE="$(start_run mac-smoke.yml -f "tag=$TAG" -f "runner=$r")"
+      echo "    started mac-smoke.yml on $r: https://github.com/$REPO/actions/runs/$SMOKE"
+    fi
+    SMOKES+=("$r=$SMOKE")
+  done
+  for pair in "${SMOKES[@]}"; do
+    r="${pair%%=*}"
+    SMOKE="${pair#*=}"
+    if [ "$(get_state "smoke_${r}_$DMG_DIGEST")" != "$SMOKE" ]; then
+      wait_run "$SMOKE"
+      [ "$RUN_CONCLUSION" = success ] || die "mac-smoke.yml failed on $r with the draft: https://github.com/$REPO/actions/runs/$SMOKE"
+      set_state "smoke_${r}_$DMG_DIGEST" "$SMOKE"
+    fi
+    ok "mac-smoke.yml on $r: https://github.com/$REPO/actions/runs/$SMOKE"
+    case "$r" in *intel*) cpu=Intel ;; *) cpu="Apple silicon" ;; esac
+    if [ -f "$WORK/release-notes.md" ] && ! grep -q "actions/runs/$SMOKE" "$WORK/release-notes.md"; then
+      printf -- '- macOS (%s): a clean GitHub %s runner opens the notarized dmg of this release as a download, passes Gatekeeper, installs and starts the app: https://github.com/%s/actions/runs/%s\n' "$cpu" "$r" "$REPO" "$SMOKE" >> "$WORK/release-notes.md"
+      gh release edit "$TAG" -R "$REPO" --notes-file "$WORK/release-notes.md" >/dev/null
+    fi
+  done
 fi
 
 # ---------------------------------------------------------------------------------------------
@@ -385,8 +444,13 @@ VER="$WORK/verify"
 rm -rf "$VER"
 mkdir -p "$VER/prev" "$VER/tgz" "$VER/mnt"
 ghr release download "$TAG" -R "$REPO" -D "$VER" --clobber >/dev/null
-PREV_TGZ="$VER/prev/${APP}_${PREV_TAG#v}_aarch64.app.tar.gz"
-ghr release download "$PREV_TAG" -R "$REPO" -p "$(basename "$PREV_TGZ")" -D "$VER/prev" --clobber >/dev/null 2>&1 || note "$PREV_TAG has no $(basename "$PREV_TGZ")"
+# The last release's update bundle: universal from the first universal release on, arm64 before.
+PREV_TGZ=""
+for arch in universal aarch64; do
+  f="$VER/prev/${APP}_${PREV_TAG#v}_${arch}.app.tar.gz"
+  if ghr release download "$PREV_TAG" -R "$REPO" -p "$(basename "$f")" -D "$VER/prev" --clobber >/dev/null 2>&1; then PREV_TGZ="$f"; break; fi
+done
+[ -n "$PREV_TGZ" ] || note "$PREV_TAG has no macOS update bundle"
 GOT="$(cd "$VER" && find . -maxdepth 1 -type f | sed 's|^\./||' | sort)"
 if [ "$GOT" = "$(printf '%s\n' "${ASSETS[@]}" | sort)" ]; then ok "the release has exactly: ${ASSETS[*]}"
 else bad "the release has exactly: ${ASSETS[*]}"; echo "        it has: $(echo "$GOT" | tr '\n' ' ')"; fi
@@ -401,8 +465,8 @@ else
   note "$PREV_TAG has no updater: no public key to compare"
 fi
 if node scripts/updater-latest-json.mjs --check "$VER/latest.json" --config "$VER/tauri.conf.json" --version "$V" --base-url "$BASE_URL" \
-  --platform "darwin-aarch64=$VER/$TGZ" --platform "windows-x86_64=$VER/$EXE" 2>&1 | sed 's/^/        /'; then
-  ok "latest.json: version $V, absolute URLs, every signature (and latest.json.sig) verifies with the app's public key"
+  --platform "darwin-aarch64=$VER/$TGZ" --platform "darwin-x86_64=$VER/$TGZ" --platform "windows-x86_64=$VER/$EXE" 2>&1 | sed 's/^/        /'; then
+  ok "latest.json: version $V, darwin-aarch64 + darwin-x86_64 (the universal bundle) + windows-x86_64, absolute URLs, every signature (and latest.json.sig) verifies with the app's public key"
 else
   bad "latest.json and its signatures"
 fi
@@ -410,6 +474,14 @@ expect "latest.json.sig is there" test -s "$VER/latest.json.sig"
 expect "Windows installer version resource is $V" node scripts/exe-version.mjs "$VER/$EXE" --expect "$V"
 if [ -f "$OUT/SHA256SUMS-windows.txt" ]; then
   expect "Windows installer is the CI build, byte for byte" sh -c 'tr -d "\r" < "$1" | grep -qx "$2  $3"' _ "$OUT/SHA256SUMS-windows.txt" "$(sha "$VER/$EXE")" "$EXE"
+fi
+# windows.yml checked the signatures of the installer and of the app exe in it (Get-AuthenticodeSignature).
+if windows_signed; then
+  expect "Windows installer carries an Authenticode signature (windows.yml signed it)" pe_signed "$VER/$EXE"
+elif pe_signed "$VER/$EXE"; then
+  ok "Windows installer carries an Authenticode signature"
+else
+  note "Windows installer is not code-signed (no Azure signing secrets)"
 fi
 
 # The dmg and the app in it.
@@ -419,8 +491,12 @@ expect "dmg: notarization ticket stapled" stapled "$VER/$DMG"
 expect "dmg: signed by $IDENTITY" sh -c 'codesign -dvv "$1" 2>&1 | grep -qxF "Authority=$2"' _ "$VER/$DMG" "$IDENTITY"
 hdiutil attach -nobrowse -noautoopen -readonly -mountpoint "$VER/mnt" "$VER/$DMG" >/dev/null
 trap 'hdiutil detach "$VER/mnt" -quiet 2>/dev/null || true' EXIT
+# The dmg window (scripts/make-dmg.sh): the layout files of this commit, and the link.
+expect "dmg: window layout (.DS_Store and .background.tiff of src-tauri/dmg at ${SHA:0:12})" sh -c \
+  'git show "$1:src-tauri/dmg/DS_Store" | cmp -s - "$2/.DS_Store" && git show "$1:src-tauri/dmg/background.tiff" | cmp -s - "$2/.background.tiff"' _ "$SHA" "$VER/mnt"
+expect "dmg: Applications links to /Applications" test "$(readlink "$VER/mnt/Applications")" = /Applications
 COPYFILE_DISABLE=1 tar -xzf "$VER/$TGZ" -C "$VER/tgz"
-[ -f "$PREV_TGZ" ] && tar -xzf "$PREV_TGZ" -C "$VER/prev"
+[ -n "$PREV_TGZ" ] && [ -f "$PREV_TGZ" ] && tar -xzf "$PREV_TGZ" -C "$VER/prev"
 expect "update bundle: no AppleDouble (._) files" sh -c '! tar -tzf "$1" | grep -q "/\._"' _ "$VER/$TGZ"
 PREV_DR=""
 PREV_BIN=/nonexistent
@@ -442,6 +518,8 @@ for where in "dmg:$VER/mnt/$APP.app" "update bundle:$VER/tgz/$APP.app"; do
   expect "$w app: Gatekeeper accepts it (Notarized Developer ID)" sh -c 'printf "%s\n" "$1" | grep -q ": accepted" && printf "%s\n" "$1" | grep -q "source=Notarized Developer ID"' _ "$SPCTL_APP"
   expect "$w app: designated requirement as in $PREV_TAG (TCC grants carry over)" test -n "$PREV_DR" -a "$(dr "$a")" = "$PREV_DR"
   BIN="$a/Contents/MacOS/$(plist "$a" CFBundleExecutable)"
+  expect "$w app: main binary is universal (lipo -archs: $(lipo -archs "$BIN" 2>/dev/null))" test "$(archs "$BIN")" = "arm64 x86_64"
+  expect "$w app: every Mach-O file has an arm64 and an x86_64 part" all_universal "$a"
   expect "$w app: the publik app token is compiled in, as in $PREV_TAG" sh -c \
     'test "$(LC_ALL=C grep -c -a -F "$1" "$2" 2>/dev/null)" -ge 1 && test "$(LC_ALL=C grep -c -a -F "$1" "$3" 2>/dev/null)" -ge 1' _ "$TOKEN" "$BIN" "$PREV_BIN" 2>/dev/null
 done
