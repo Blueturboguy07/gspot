@@ -20,6 +20,8 @@ env:
   DO_NOT_TRACK: '1'
   # No automatic update check while the test drives the app (src-tauri/src/updates.rs).
   PUBLIK_NO_AUTO_UPDATE: '1'
+  # The app runs from the build folder: no "Move to Applications" question (src-tauri/src/move_app.rs).
+  GSPOT_NO_MOVE_PROMPT: '1'
 
 jobs:
   textedit:

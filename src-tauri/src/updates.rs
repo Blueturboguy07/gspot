@@ -15,6 +15,9 @@
 //!   "Restart and Install" runs the installer in passive mode (a progress bar, no questions): it
 //!   closes the app, updates it and opens it again. Nothing restarts without a yes.
 //! - A background check that fails writes to the log only. A manual check shows the error.
+//! - macOS: a copy that runs from the opened disk image or from App Translocation cannot be
+//!   replaced ("Read-only file system"). Then nothing is downloaded, and the app says in plain words
+//!   to move GSpot to Applications, with a "Move to Applications" button (move_app.rs).
 //!
 //! Build-time override: `PUBLIK_UPDATE_ENDPOINT` (one URL or a comma-separated list, read with
 //! `option_env!`) replaces the endpoints in tauri.conf.json, so a test build can use a test feed.
@@ -66,6 +69,9 @@ static ASKING: AtomicBool = AtomicBool::new(false);
 enum Found {
     UpToDate(String),
     Ready(String),
+    /// macOS: a newer version exists, but this copy runs from a read-only place (the opened disk
+    /// image, App Translocation) and cannot be replaced. Nothing is downloaded (move_app.rs).
+    NeedsMove(String),
 }
 
 /// The plugins the updater needs. Call on the Builder before `.setup`.
@@ -128,6 +134,13 @@ async fn check(app: AppHandle, manual: bool) {
             log::info!("updates: {APP_NAME} {version} is ready");
             ask_to_restart(&app, &version);
         }
+        Ok(Found::NeedsMove(version)) => {
+            log::warn!("updates: {APP_NAME} {version} is ready, but this copy runs from a read-only place; it must move to Applications");
+            // Once per start: the start question already said it, unless the person asked now.
+            if manual || !crate::move_app::offered_this_start() {
+                crate::move_app::ask_for_update(&app, &version);
+            }
+        }
         Ok(Found::UpToDate(current)) => {
             log::info!("updates: {current} is the latest version");
             if manual {
@@ -165,6 +178,10 @@ async fn fetch(app: &AppHandle) -> Result<Found, String> {
     let version = update.version.clone();
     if READY.lock().unwrap().as_ref().is_some_and(|r| r.version == version) {
         return Ok(Found::Ready(version));
+    }
+    // The opened disk image or App Translocation: the swap fails with "Read-only file system".
+    if crate::move_app::current().is_some_and(|p| p.read_only) {
+        return Ok(Found::NeedsMove(version));
     }
     // `download` verifies the signature (and the signed version) before it returns the bytes.
     let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
@@ -220,6 +237,7 @@ fn ask_to_restart(app: &AppHandle, version: &str) {
         (format!("{APP_NAME} {version} is installed. Restart {APP_NAME} to use it."), "Restart")
     };
     let handle = app.clone();
+    let version = version.to_string();
     app.dialog()
         .message(message)
         .title(format!("{APP_NAME} update"))
@@ -230,7 +248,12 @@ fn ask_to_restart(app: &AppHandle, version: &str) {
             if restart {
                 if let Err(e) = restart_into_update(&handle) {
                     log::error!("updates: {e}");
-                    tell(&handle, &format!("{APP_NAME} could not install the update.\n\n{e}"), true);
+                    if crate::move_app::is_read_only_error(&e) {
+                        // In plain words: this place cannot be written, move to Applications.
+                        crate::move_app::ask_for_update(&handle, &version);
+                    } else {
+                        tell(&handle, &format!("{APP_NAME} could not install the update.\n\n{e}"), true);
+                    }
                 }
             }
         });
@@ -331,6 +354,7 @@ pub fn run_self_test(app: &AppHandle, mode: String) {
                     report["result"] = "none".into();
                     0
                 }
+                Ok(Found::NeedsMove(version)) => fail(&mut report, crate::move_app::update_blocked_text(&version)),
                 Err(e) => fail(&mut report, e),
             },
             "install" => match fetch(&app).await {
@@ -342,6 +366,7 @@ pub fn run_self_test(app: &AppHandle, mode: String) {
                     report["new_version"] = version.into();
                     install_without_prompt(&app, &mut report)
                 }
+                Ok(Found::NeedsMove(version)) => fail(&mut report, crate::move_app::update_blocked_text(&version)),
                 Err(e) => fail(&mut report, e),
             },
             other => fail(&mut report, format!("unknown mode {other:?} (version, check, install, prompt)")),

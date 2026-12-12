@@ -14,6 +14,7 @@ pub mod history;
 pub mod host;
 pub mod hover;
 pub mod llm;
+pub mod move_app;
 pub mod overlay;
 pub mod platform;
 pub mod publik;
@@ -57,6 +58,8 @@ pub fn run() {
             }
             // Update checks start at launch, before the gate, so a gate bug can be fixed by an update.
             updates::start(app.handle());
+            // macOS: a copy outside Applications offers to move there, once per start (move_app.rs).
+            move_app::offer_at_start(app.handle());
             // Sign in with publik comes first: the gate window is the only window until the
             // person is signed in. Then start_app builds the overlay windows and the tray.
             #[cfg(target_os = "macos")]

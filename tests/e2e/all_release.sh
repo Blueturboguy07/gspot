@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs every gate against the signed release bundle: host (TextEdit) + features (LLM/web) + plagiarism.
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+export GSPOT_NO_MOVE_PROMPT=1
 export APP_BIN="$PWD/src-tauri/target/release/bundle/macos/GSpot.app/Contents/MacOS/grammarlama"
 [ -x "$APP_BIN" ] || { echo "no release bundle at $APP_BIN"; exit 1; }
 pkill -f 'target/debug/grammarlama$' 2>/dev/null; pkill -f 'GSpot.app/Contents/MacOS/grammarlama$' 2>/dev/null; sleep 0.5

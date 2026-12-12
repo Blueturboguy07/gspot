@@ -46,7 +46,7 @@ tokio = { version = "1", features = ["test-util"] }
 core-foundation = "0.10"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSWorkspace", "NSRunningApplication", "NSEvent", "NSScreen", "NSApplication", "NSResponder", "NSWindow", "NSGraphics"] }
-objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSGeometry", "NSProcessInfo"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSGeometry", "NSProcessInfo", "NSFileManager", "NSURL", "NSError"] }
 
 # windows-rs for UI Automation and Win32. Tauri itself uses 0.62; this crate uses 0.61
 # (also already in the lock file through other Tauri dependencies).

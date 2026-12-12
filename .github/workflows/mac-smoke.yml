@@ -97,7 +97,7 @@ jobs:
           printf '%s' '{"key":"pk_ci_fake","base_url":"http://127.0.0.1:47332/api/v1","install_id":"00000000-0000-4000-8000-000000000000","claim_url":"https://publikhq.com/claim/CI","choice":"own_key"}' > "$APPS/gspot.json"
           for i in $(seq 1 20); do curl -s -o /dev/null http://127.0.0.1:47332/api/v1/wallet && break; sleep 1; done
           echo "fake publik on port 47332 answers GET /wallet as claimed; own key chosen"
-          PUBLIK_ORIGIN=http://127.0.0.1:47332 GRAMMARLAMA_DEBUG_PORT=47331 /Applications/GSpot.app/Contents/MacOS/grammarlama > out/gspot.log 2>&1 &
+          GSPOT_NO_MOVE_PROMPT=1 PUBLIK_ORIGIN=http://127.0.0.1:47332 GRAMMARLAMA_DEBUG_PORT=47331 /Applications/GSpot.app/Contents/MacOS/grammarlama > out/gspot.log 2>&1 &
           echo $! > out/pid
           for i in $(seq 1 60); do
             if curl -s -X POST http://127.0.0.1:47331/health > out/health.json 2>/dev/null && grep -q '"ok":true' out/health.json; then break; fi

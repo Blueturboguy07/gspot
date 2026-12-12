@@ -187,7 +187,7 @@ python3 "$HERE/fake-publik.py" "$PORT" unclaimed > "$OUT/fake-publik.log" 2>&1 &
 FAKE_PID=$!
 # The same environment for every launch through LaunchServices, also the one Tauri makes when it
 # restarts into the update (open -n): no usage counts, the stand-in for sign-in, updater logging.
-ENV_VARS=(DO_NOT_TRACK=1 "PUBLIK_ORIGIN=http://127.0.0.1:$PORT" "RUST_LOG=info,tauri_plugin_updater=debug")
+ENV_VARS=(DO_NOT_TRACK=1 GSPOT_NO_MOVE_PROMPT=1 "PUBLIK_ORIGIN=http://127.0.0.1:$PORT" "RUST_LOG=info,tauri_plugin_updater=debug")
 for kv in "${ENV_VARS[@]}"; do launchctl setenv "${kv%%=*}" "${kv#*=}"; done
 trap 'kill $FAKE_PID 2>/dev/null; pkill -x "$EXE" 2>/dev/null; for kv in "${ENV_VARS[@]}"; do launchctl unsetenv "${kv%%=*}"; done; true' EXIT
 wait_for 20 curl -fs "http://127.0.0.1:$PORT/api/v1/wallet" -o /dev/null

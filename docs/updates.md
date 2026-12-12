@@ -76,6 +76,26 @@ GSpot-macos-universal-unsigned -D in`, `scripts/sign-ci-macos.sh in/GSpot-unsign
 `gh run download <windows run> -n GSpot-windows-x64 -D out`, then `scripts/updater-latest-json.mjs`
 as in the script, a draft release with the 8 files, `mac-smoke.yml` on the draft (both runners), publish.
 
+### Mac: the app must run from Applications
+
+A Mac copy updates in place only where the user can write. Checked on a clean cloud Mac, 0.2.7 to
+0.2.8 (Dec 12 2026):
+
+| 0.2.7 runs from | Update |
+|---|---|
+| the opened disk image (`/Volumes/GSpot`) | fails: "Read-only file system (os error 30)" |
+| Downloads, a copy that Finder made | works |
+| Downloads, a copy that Finder did not make (zip, script): macOS runs it from App Translocation | fails: os error 30 |
+
+From 0.2.9 (`src-tauri/src/move_app.rs`), a copy outside Applications asks once per start to move
+to /Applications (or ~/Applications when /Applications is not writable), with "Not now". The move
+copies the bundle with `ditto`, removes the download flag of the copy, puts the old copy in the
+Trash (a disk image is ejected instead) and starts the app again from Applications. The sign-in
+(publik credential file) and the settings are in ~/Library/Application Support, and macOS keeps the
+Accessibility grant of the same signed app, so neither has to be given again. A copy that runs from a
+read-only place does not download an update; it says to move GSpot to Applications.
+`GSPOT_NO_MOVE_PROMPT=1` turns the question off for tests (mac-e2e, mac-smoke, the live proof).
+
 ### File names and processors
 
 | File | Up to 0.2.6 | After 0.2.6 |
