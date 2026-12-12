@@ -191,7 +191,9 @@ echo "==> N on a disk image (read-only): the error says to move GSpot to Applica
 cp "$FEED/latest-good.json" "$FEED/latest.json"
 mkdir -p "$WORK/ro"; ditto "$WORK/N.app" "$WORK/ro/GSpot.app"
 hdiutil create -quiet -srcfolder "$WORK/ro" -volname GSpotRO -format UDZO "$WORK/ro.dmg"
-RO_MNT="$(mktemp -d)"; hdiutil attach -quiet -nobrowse -readonly -mountpoint "$RO_MNT" "$WORK/ro.dmg"
+# Under /Volumes, as a double-click mounts it (Tauri refuses an exe path with a symlink, such as /var).
+RO_MNT="$(hdiutil attach -nobrowse -readonly "$WORK/ro.dmg" | awk -F'\t' '/\/Volumes\//{print $NF}' | tail -1)"
+echo "read-only volume: $RO_MNT"
 R="$OUT/r-readonly.jsonl"; rm -f "$R"; RC=0
 RUST_LOG=info,tauri_plugin_updater=debug PUBLIK_UPDATE_SELF_TEST=install PUBLIK_UPDATE_SELF_TEST_OUT="$R" \
   "$RO_MNT/GSpot.app/Contents/MacOS/grammarlama" > "$R.stdout" 2> "$R.log" || RC=$?
