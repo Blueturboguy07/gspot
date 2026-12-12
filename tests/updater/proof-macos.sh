@@ -187,6 +187,18 @@ check "[TCC] no leftover temp bundle next to the app" "" test -z "$(ls -d /Appli
 selftest check "$OUT/r-check-after.jsonl"
 check "[good] N+1 finds no newer version" "$(field "$OUT/r-check-after.jsonl" result)" test "$(field "$OUT/r-check-after.jsonl" result)" = none
 
+echo "==> N on a disk image (read-only): the error says to move GSpot to Applications"
+cp "$FEED/latest-good.json" "$FEED/latest.json"
+mkdir -p "$WORK/ro"; ditto "$WORK/N.app" "$WORK/ro/GSpot.app"
+hdiutil create -quiet -srcfolder "$WORK/ro" -volname GSpotRO -format UDZO "$WORK/ro.dmg"
+RO_MNT="$(mktemp -d)"; hdiutil attach -quiet -nobrowse -readonly -mountpoint "$RO_MNT" "$WORK/ro.dmg"
+R="$OUT/r-readonly.jsonl"; rm -f "$R"; RC=0
+RUST_LOG=info,tauri_plugin_updater=debug PUBLIK_UPDATE_SELF_TEST=install PUBLIK_UPDATE_SELF_TEST_OUT="$R" \
+  "$RO_MNT/GSpot.app/Contents/MacOS/grammarlama" > "$R.stdout" 2> "$R.log" || RC=$?
+check "[read-only] N on a disk image refuses the update (exit 2)" "exit=$RC exe=$(field "$R" exe)" test "$RC" = 2 -a "$(field "$R" result)" = error
+check "[read-only] the error says to move GSpot to Applications" "$(field "$R" error | head -c 200)" grep -q "Move GSpot to your Applications folder" "$R"
+hdiutil detach -quiet "$RO_MNT" || true
+
 echo "==> The restart question, from N again (the background check as users get it)"
 rm -rf "$INSTALLED"; ditto "$WORK/N.app" "$INSTALLED"
 R="$OUT/r-prompt.jsonl"; rm -f "$R"
