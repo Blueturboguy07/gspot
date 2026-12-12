@@ -12,6 +12,8 @@ GSpot reads web pages in Chrome on the Mac, and Accept in Windows Notepad puts e
 - Suggestion cards use plain words. GSpot does not offer rude words or a wrong "There's" as a choice. "too" and "to" mistakes show under Correctness.
 - When GSpot cannot read the box that you write in, the panel says so. It does not say "Looking good". The AI tools do not send old text from a box that you left.
 - When your publik balance is empty, the tools show a button to add a plan or pack under the message.
+- AI tools work with a small publik balance. Each request asks publik to hold only what a GSpot answer can cost (about $0.02 for a Spot check, before: $0.10). GSpot sends at most two requests at a time, and one at a time when the balance is low. Tone insights checks your text 2 seconds after you stop typing, and not again for the same text.
+- Mac: GSpot reads a browser that you open while GSpot runs.
 - Settings show the publik account that you signed in with, and a "Sign out" button.
 - Windows: in Notepad the underlines sit under the words. The uninstaller says "GSpot is running. Click OK to close it."
 - The panel opens from the G button after you minimize it. On the Mac, the first click on the panel works.
