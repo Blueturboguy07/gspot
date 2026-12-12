@@ -482,6 +482,15 @@ fn with_live(f: impl FnOnce(&mut Live)) {
     f(&mut l);
     *g = Some(l);
 }
+/// The balance is known and small (under $0.25 with no plan): publik calls then go one at a time.
+pub fn balance_is_small() -> bool {
+    let l = live();
+    let w = WALLET.lock().unwrap().clone();
+    let on_plan = w.as_ref().map(|w| w["plan"]["kind"] == "plan").unwrap_or(false);
+    let balance = l.balance_micros.or_else(|| w.as_ref().and_then(|w| w["balance_micros"].as_i64()));
+    !on_plan && balance.map(|b| b < 250_000).unwrap_or(false)
+}
+
 pub fn clear_live() {
     *LIVE.lock().unwrap() = None;
 }

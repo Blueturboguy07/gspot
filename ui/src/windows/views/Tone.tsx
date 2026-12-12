@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import type { Ctx } from "../Panel";
 import { NoDoc, TitleBar, Empty, useFeature, ErrorNotice } from "../Panel";
 import * as I from "../../components/icons";
@@ -7,7 +7,15 @@ interface ToneResult { too_short?: boolean; tones: { name: string; confidence: n
 
 export function Tone({ ctx }: { ctx: Ctx }) {
   const f = useFeature<ToneResult>("tone", ["Reading your text", "Detecting tone"]);
-  useEffect(() => { if (ctx.doc && ctx.doc.text.trim().split(/\s+/).length >= 12) f.run(); }, [ctx.doc?.version]);
+  // Each check is a paid call: run it 2 s after typing stops, never while one is still running,
+  // and never again for the same text (a call for each keystroke pause held money many times over).
+  const lastText = useRef<string | null>(null);
+  useEffect(() => {
+    const text = ctx.doc?.text ?? "";
+    if (!ctx.doc?.active || text.trim().split(/\s+/).length < 12 || text === lastText.current) return;
+    const t = window.setTimeout(() => { if (!f.loading) { lastText.current = text; f.run(); } }, 2000);
+    return () => window.clearTimeout(t);
+  }, [ctx.doc?.version, f.loading]);
   if (!ctx.doc) return <NoDoc ctx={ctx} />;
   const d = f.data;
   return (

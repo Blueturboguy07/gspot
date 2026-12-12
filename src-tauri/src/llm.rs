@@ -280,8 +280,32 @@ async fn openai_stream<F: FnMut(&str)>(cfg: &LlmConfig, system: &str, messages: 
 // the balance, and a 402/401/429/503 is a typed outcome the panel renders as
 // the gateway's message plus exactly one link.
 
+/// The output cap sent to publik API. The gateway holds money for the cap, not for the answer:
+/// with no cap it held 8,192 tokens (about $0.10) for a check that costs half a cent, and a small
+/// balance then refused the check. GSpot's answers are short JSON or a rewrite about as long as the
+/// text sent, so the cap follows that text: 1,024 tokens (2,048 for chat) plus one token for every
+/// 3 characters of the last message, at most 6,144.
+pub fn publik_max_tokens(messages: &[Message], stream: bool) -> u64 {
+    let chars = messages.last().map(|m| m.content.chars().count()).unwrap_or(0) as u64;
+    let base = if stream { 2048 } else { 1024 };
+    (base + chars / 3).min(6144)
+}
+
+/// publik calls in flight at once: at most 2, and 1 while the balance is small, so the holds
+/// of calls sent together do not use up a small balance that one call fits in.
+static PUBLIK_CALLS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+static PUBLIK_SMALL: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+async fn publik_turn() -> (tokio::sync::SemaphorePermit<'static>, Option<tokio::sync::SemaphorePermit<'static>>) {
+    let small = if crate::publik::balance_is_small() { PUBLIK_SMALL.acquire().await.ok() } else { None };
+    let permit = PUBLIK_CALLS.acquire().await.expect("the semaphore is never closed");
+    (permit, small)
+}
+
 fn publik_body(cfg: &LlmConfig, system: &str, messages: &[Message], json: bool, temperature: f32, stream: bool) -> Value {
-    let mut body = json!({"model": cfg.model, "messages": with_system(system, messages), "temperature": temperature});
+    // Low reasoning: GSpot's tasks are short, and the reasoning tokens count against the cap.
+    let mut body = json!({"model": cfg.model, "messages": with_system(system, messages), "temperature": temperature,
+        "max_tokens": publik_max_tokens(messages, stream), "reasoning_effort": "low"});
     if json {
         body["response_format"] = json!({"type": "json_object"});
     }
@@ -298,6 +322,7 @@ fn publik_fail(status: u16, headers: &reqwest::header::HeaderMap, text: &str) ->
 }
 
 async fn publik_complete(cfg: &LlmConfig, system: &str, messages: &[Message], json: bool, temperature: f32) -> Result<String> {
+    let _turn = publik_turn().await;
     let url = format!("{}/chat/completions", base(cfg));
     let res = match client()?.post(&url).bearer_auth(&cfg.api_key).json(&publik_body(cfg, system, messages, json, temperature, false)).send().await {
         Ok(r) => r,
@@ -318,6 +343,7 @@ async fn publik_complete(cfg: &LlmConfig, system: &str, messages: &[Message], js
 }
 
 async fn publik_stream<F: FnMut(&str)>(cfg: &LlmConfig, system: &str, messages: &[Message], temperature: f32, on_delta: &mut F) -> Result<String> {
+    let _turn = publik_turn().await;
     let url = format!("{}/chat/completions", base(cfg));
     let res = match client()?.post(&url).bearer_auth(&cfg.api_key).json(&publik_body(cfg, system, messages, false, temperature, true)).send().await {
         Ok(r) => r,
@@ -452,6 +478,20 @@ async fn anthropic_stream<F: FnMut(&str)>(cfg: &LlmConfig, system: &str, message
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The hold follows the cap: a check of a few sentences must not hold 8,192 tokens.
+    #[test]
+    fn publik_calls_send_a_tight_output_cap() {
+        let short = vec![msg("user", &"word ".repeat(120))];
+        assert_eq!(publik_max_tokens(&short, false), 1024 + 600 / 3);
+        assert_eq!(publik_max_tokens(&short, true), 2048 + 600 / 3);
+        let long = vec![msg("user", &"x".repeat(40_000))];
+        assert_eq!(publik_max_tokens(&long, false), 6144);
+        let cfg = LlmConfig { provider: Provider::Publik, base_url: String::new(), api_key: String::new(), model: "publik-balanced".into() };
+        let b = publik_body(&cfg, "sys", &short, true, 0.2, false);
+        assert_eq!(b["max_tokens"], 1224);
+        assert_eq!(b["reasoning_effort"], "low");
+    }
 
     #[test]
     fn extract_json_tolerates_prose_and_fences() {
