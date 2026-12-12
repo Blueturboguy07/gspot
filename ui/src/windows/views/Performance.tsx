@@ -35,8 +35,8 @@ export function Performance({ ctx }: { ctx: Ctx }) {
             <div className="kv"><span>Words</span><span>{s.words}</span></div>
             <div className="kv"><span>Characters</span><span>{s.characters}</span></div>
             <div className="kv"><span>Sentences</span><span>{s.sentences}</span></div>
-            <div className="kv"><span>Reading time</span><span>{Math.max(1, Math.round(s.reading_time_sec / 60))} min</span></div>
-            <div className="kv"><span>Readability (Flesch)</span><span>{Math.round(s.flesch)}</span></div>
+            <div className="kv"><span>Reading time</span><span>{s.reading_time_sec < 60 ? "Less than 1 min" : `${Math.round(s.reading_time_sec / 60)} min`}</span></div>
+            <div className="kv"><span>Readability (Flesch)</span><span>{s.words === 0 ? "—" : Math.round(Math.min(100, Math.max(0, s.flesch)))}</span></div>
           </div>
         )}
       </div>

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Ctx } from "../Panel";
-import { NoDoc, Empty } from "../Panel";
+import { NoDoc, Empty, ErrorNotice } from "../Panel";
 import { ipc } from "../../lib/ipc";
 import { wordDiff } from "../../lib/text";
 import type { Alert, Category, SpotResult } from "../../lib/types";
@@ -51,19 +51,23 @@ export function Review({ ctx }: { ctx: Ctx }) {
   // (Settings → Suggestions), so this button is for "check it now".
   const [spotBusy, setSpotBusy] = useState(false);
   const [spotNote, setSpotNote] = useState<string | null>(null);
+  // A refused check (for example an empty publik balance) stays until the person closes it.
+  const [spotErr, setSpotErr] = useState<string | null>(null);
   const runSpot = async () => {
     if (spotBusy || ctx.spot_running || !ctx.doc) return;
+    if (!ctx.doc.active) { setSpotNote("Click in the text box that you want to check, then press Spot check."); return; }
     const words = ctx.doc.text.split(/\s+/).filter(Boolean).length;
-    if (words < 8) { ctx.toast("Write a few sentences first."); return; }
-    setSpotBusy(true); setSpotNote(null);
+    if (words < 8) { setSpotNote("Write a few sentences first. Spot check needs at least 8 words."); return; }
+    setSpotBusy(true); setSpotNote(null); setSpotErr(null);
     try {
       const r = await ipc.runFeature<SpotResult>("spot_check");
       if (r.busy) { setSpotNote("A check is already running."); return; }
       if (r.stale) return;
       const n = r.suggestions;
-      setSpotNote(n === 0 ? `Checked ${r.checked + r.from_cache} sentences. Nothing to change.` : `${n} sentence suggestion${n === 1 ? "" : "s"}.`);
+      const k = r.checked + r.from_cache;
+      setSpotNote(n === 0 ? `Checked ${k} sentence${k === 1 ? "" : "s"}. Nothing to change.` : `${n} sentence suggestion${n === 1 ? "" : "s"}.`);
       if (n > 0 && tab !== "clarity") setTab("clarity");
-    } catch (e) { ctx.toast(String(e)); setSpotNote(null); }
+    } catch (e) { setSpotErr(String(e)); setSpotNote(null); }
     finally { setSpotBusy(false); }
   };
   useEffect(() => { if (ctx.spot_running) setSpotNote(null); }, [ctx.spot_running]);
@@ -86,6 +90,9 @@ export function Review({ ctx }: { ctx: Ctx }) {
     } catch (e) { ctx.toast(String(e)); }
   };
   const running = spotBusy || ctx.spot_running;
+  // The last text box is not in use (the person moved to a box GSpot cannot read, or to no box):
+  // never call that text "Looking good" (row 6).
+  const reading = ctx.doc.active;
 
   return (
     <>
@@ -97,6 +104,14 @@ export function Review({ ctx }: { ctx: Ctx }) {
         </div>
         <div className="review-app"><span>{ctx.doc.app_name || "This app"}</span><button className="linkbtn" title="GSpot stays out of this app until you turn it back on in Settings" onClick={skipApp}>Skip this app</button></div>
         {(spotNote || running) && <div className="review-note">{running ? "Checking your sentences with the model." : spotNote}</div>}
+        {spotErr && !running && <ErrorNotice ctx={ctx} error={spotErr} onClose={() => setSpotErr(null)} />}
+        {!reading && (
+          <div className="review-note">
+            GSpot is not reading a text box right now. Click in the box where you write.
+            If GSpot still shows nothing, it cannot read that box.
+            {list.length > 0 ? ` The list below is for your last text in ${ctx.doc.app_name || "the last app"}.` : ""}
+          </div>
+        )}
         <div className="cats">
           {CATS.map((c) => {
             const n = counts[c.id];
@@ -111,9 +126,13 @@ export function Review({ ctx }: { ctx: Ctx }) {
           })}
         </div>
         {list.length === 0 ? (
-          <Empty icon={tab === "correctness" ? <I.Check /> : <I.Sparkle />} title={tab === "correctness" ? "Looking good" : `No ${tab} suggestions`}>
-            {ctx.doc.text.trim().length === 0 ? "Start typing and suggestions appear here." : "Nothing to fix in this category right now."}
-          </Empty>
+          !reading ? (
+            <Empty icon={<I.Pencil />} title="No text box in use">Click in a text box to check it.</Empty>
+          ) : (
+            <Empty icon={tab === "correctness" ? <I.Check /> : <I.Sparkle />} title={tab === "correctness" ? "Looking good" : `No ${tab} suggestions`}>
+              {ctx.doc.text.trim().length === 0 ? "Start typing and suggestions appear here." : "Nothing to fix in this category right now."}
+            </Empty>
+          )
         ) : (
           list.map((a) => {
             const c = CATS.find((x) => x.id === a.category)!;

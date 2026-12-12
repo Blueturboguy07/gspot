@@ -162,9 +162,96 @@ impl HostState {
     pub fn visible_alerts(&self) -> Vec<Alert> {
         crate::features::spotcheck::merge_visible(&self.all_alerts, &self.spot_alerts, |h| self.settings.dismissed.contains(&h))
     }
+
+    /// Check the document again at the next tick of the host loop. The loop reads no field
+    /// while GSpot's own panel is in front, so an edit made from the panel asks for it here.
+    pub fn request_lint(&mut self) {
+        self.lint_dirty = true;
+        self.lint_pending_since = Some(Instant::now().checked_sub(LINT_DEBOUNCE).unwrap_or_else(Instant::now));
+        self.spot_dirty = true;
+        self.spot_pending_since = Some(Instant::now());
+    }
+
+    /// GSpot replaced UTF-16 units `start..end` of `old_text` with `replacement` (Accept,
+    /// Replace): the field now holds `new_text`. Every other alert follows the text at once
+    /// (an alert inside the edited range goes), the accepted one goes from every list, and the
+    /// engine checks the new text at the next tick. Without this, the next Accept used the old
+    /// positions and put its fix one letter off (blind test r2, rows 2, 8 and 20).
+    pub fn after_edit(&mut self, start: usize, end: usize, replacement: &str, old_text: &str, new_text: &str, accepted: Option<&str>) {
+        shift_alerts(&mut self.all_alerts, start, end, replacement, old_text, accepted);
+        shift_alerts(&mut self.spot_alerts, start, end, replacement, old_text, accepted);
+        if let Some(d) = self.doc.as_mut() {
+            d.text = new_text.to_string();
+            d.version += 1;
+        }
+        self.last_text_hash = hash_text(new_text);
+        self.request_lint();
+        self.alerts = self.visible_alerts();
+    }
 }
 
-fn hash_text(s: &str) -> u64 {
+/// Move the alerts of `list` after a replacement of UTF-16 units `start..end` of `old_text`:
+/// alerts before it stay, alerts after it move by the change in length, alerts that touch the
+/// replaced text (and the accepted one) go.
+pub fn shift_alerts(list: &mut Vec<Alert>, start: usize, end: usize, replacement: &str, old_text: &str, accepted: Option<&str>) {
+    let d16 = replacement.encode_utf16().count() as isize - (end - start) as isize;
+    let dch = replacement.chars().count() as isize - crate::textmap::slice_utf16(old_text, start, end).chars().count() as isize;
+    let mv = |v: usize, d: isize| (v as isize + d).max(0) as usize;
+    list.retain_mut(|a| {
+        if accepted == Some(a.id.as_str()) {
+            return false;
+        }
+        // Wholly before the edit (a zero-width alert right at its start is not).
+        if a.u16_end < start || (a.u16_end == start && a.u16_end > a.u16_start) {
+            return true;
+        }
+        if a.u16_start >= end {
+            a.u16_start = mv(a.u16_start, d16);
+            a.u16_end = mv(a.u16_end, d16);
+            a.start = mv(a.start, dch);
+            a.end = mv(a.end, dch);
+            return true;
+        }
+        false
+    });
+}
+
+/// Where the alert's words are in `text` now: its own range when the words are still there,
+/// else the nearest copy of the same words within a few characters (word edges kept).
+/// None when the words are gone.
+pub fn locate(text: &str, a: &Alert) -> Option<(usize, usize)> {
+    if a.original.is_empty() {
+        let ok = crate::textmap::slice_utf16(text, a.u16_start, a.u16_end) == a.original && a.u16_end <= text.encode_utf16().count();
+        return ok.then_some((a.u16_start, a.u16_end));
+    }
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let want: Vec<u16> = a.original.encode_utf16().collect();
+    let word = |u: Option<&u16>| u.and_then(|c| char::from_u32(*c as u32)).map(|c| c.is_alphanumeric()).unwrap_or(false);
+    let first_word = a.original.chars().next().map(|c| c.is_alphanumeric()).unwrap_or(false);
+    let last_word = a.original.chars().last().map(|c| c.is_alphanumeric()).unwrap_or(false);
+    // The same words at `i`, not part of a longer word.
+    let fits = |i: usize| {
+        i + want.len() <= units.len()
+            && units[i..i + want.len()] == want[..]
+            && !(first_word && i > 0 && word(units.get(i - 1)))
+            && !(last_word && word(units.get(i + want.len())))
+    };
+    if fits(a.u16_start) {
+        return Some((a.u16_start, a.u16_start + want.len()));
+    }
+    const NEAR: usize = 80;
+    let lo = a.u16_start.saturating_sub(NEAR);
+    let hi = (a.u16_start + NEAR).min(units.len().saturating_sub(want.len()));
+    let mut best: Option<usize> = None;
+    for i in lo..=hi {
+        if fits(i) && best.map(|b| i.abs_diff(a.u16_start) < b.abs_diff(a.u16_start)).unwrap_or(true) {
+            best = Some(i);
+        }
+    }
+    best.map(|i| (i, i + want.len()))
+}
+
+pub fn hash_text(s: &str) -> u64 {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     let mut h = DefaultHasher::new();
@@ -505,5 +592,62 @@ mod tests {
         s.skip_apps.push(crate::settings::SkipApp { bundle_id: "com.apple.Notes".into(), name: "Notes".into() });
         assert!(skipped_app("com.apple.Notes", &s));
         assert!(!built_in_skip("com.apple.Notes"), "a user choice is not built in");
+    }
+
+    fn alert(id: &str, text: &str, original: &str, fix: &str) -> Alert {
+        let u = text.find(original).unwrap();
+        let s16 = text[..u].encode_utf16().count();
+        let c = text[..u].chars().count();
+        Alert {
+            id: id.into(),
+            category: crate::engine::Category::Correctness,
+            kind: "test".into(),
+            title: "t".into(),
+            message: "m".into(),
+            start: c,
+            end: c + original.chars().count(),
+            u16_start: s16,
+            u16_end: s16 + original.encode_utf16().count(),
+            original: original.into(),
+            suggestions: vec![fix.into()],
+            priority: 0,
+            stable_hash: 0,
+        }
+    }
+
+    /// Blind test r2, row 2: in Notepad the second and third Accept wrote into the wrong
+    /// place ("farther.Therer", "needtoo"), because the other alerts kept old offsets.
+    #[test]
+    fn accepting_one_alert_moves_the_others_so_each_accept_lands_right() {
+        let mut text = "I dicuss it. Their car is too fast.".to_string();
+        let mut list = vec![alert("a1", &text, "dicuss", "discuss"), alert("a2", &text, "Their", "There"), alert("a3", &text, "too", "to")];
+        for id in ["a1", "a2", "a3"] {
+            let a = list.iter().find(|a| a.id == id).unwrap().clone();
+            let (s, e) = locate(&text, &a).expect("the words are where the alert says");
+            assert_eq!((s, e), (a.u16_start, a.u16_end), "{id} was shifted to its words");
+            let new = crate::textmap::splice_utf16(&text, s, e - s, &a.suggestions[0]);
+            shift_alerts(&mut list, s, e, &a.suggestions[0], &text, Some(id));
+            text = new;
+        }
+        assert_eq!(text, "I discuss it. There car is to fast.");
+        assert!(list.is_empty());
+    }
+
+    #[test]
+    fn an_alert_inside_the_edit_is_dropped_and_one_before_it_stays() {
+        let text = "Their is a teh dog.";
+        let mut list = vec![alert("a1", text, "Their", "There"), alert("a2", text, "teh", "the"), alert("a3", text, "a teh", "the")];
+        let (s, e) = (list[1].u16_start, list[1].u16_end);
+        shift_alerts(&mut list, s, e, "the", text, Some("a2"));
+        let ids: Vec<&str> = list.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, vec!["a1"], "a3 overlaps the edit; a1 is before it");
+    }
+
+    #[test]
+    fn locate_finds_moved_words_and_refuses_gone_ones() {
+        let a = alert("a", "Their car.", "Their", "There");
+        assert_eq!(locate("Oh. Their car.", &a), Some((4, 9)), "the text moved by 4");
+        assert_eq!(locate("Theirs car.", &a), None, "part of a longer word is not a match");
+        assert_eq!(locate("There car.", &a), None, "already fixed");
     }
 }

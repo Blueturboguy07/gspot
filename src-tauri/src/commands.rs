@@ -27,17 +27,26 @@ pub fn accept_alert_inner(app: &AppHandle, shared: &Shared, id: &str, suggestion
     };
     let replacement = alert.suggestions.get(suggestion).cloned().ok_or("This suggestion has no automatic fix.")?;
     let (doc, el) = doc_snapshot(shared).ok_or("No text field is connected.")?;
-    let res = crate::platform::replace_range(&el, doc.pid, alert.u16_start, alert.u16_end - alert.u16_start, &replacement, &doc.text).map_err(err)?;
+    // The fix goes where the alert's words are now, never at an old position.
+    let Some((start, end)) = crate::host::locate(&doc.text, &alert) else {
+        let mut st = shared.lock().unwrap();
+        st.all_alerts.retain(|a| a.id != id);
+        st.spot_alerts.retain(|a| a.id != id);
+        st.request_lint();
+        st.alerts = st.visible_alerts();
+        let alerts = st.alerts.clone();
+        drop(st);
+        let _ = app.emit("host://alerts", &alerts);
+        return Err("The text changed since this suggestion was made. GSpot is checking it again.".into());
+    };
+    let res = crate::platform::replace_range(&el, doc.pid, start, end - start, &replacement, &doc.text).map_err(|e| {
+        shared.lock().unwrap().request_lint();
+        err(e)
+    })?;
     // Update the model immediately so the panel does not flicker.
     {
         let mut st = shared.lock().unwrap();
-        if let Some(d) = st.doc.as_mut() {
-            d.text = res.new_text.clone();
-            d.version += 1;
-        }
-        st.last_text_hash = 0; // force the loop to re-read and re-lint
-        st.alerts.retain(|a| a.id != id);
-        st.spot_alerts.retain(|a| a.id != id);
+        st.after_edit(start, end, &replacement, &doc.text, &res.new_text, Some(id));
         let alerts = st.alerts.clone();
         let doc = st.doc.clone();
         drop(st);
@@ -69,13 +78,11 @@ pub fn replace_range_inner(app: &AppHandle, shared: &Shared, start: usize, end: 
     let res = crate::platform::replace_range(&el, doc.pid, start, end - start, text, &doc.text).map_err(err)?;
     {
         let mut st = shared.lock().unwrap();
-        if let Some(d) = st.doc.as_mut() {
-            d.text = res.new_text.clone();
-            d.version += 1;
-        }
-        st.last_text_hash = 0;
+        st.after_edit(start, end, text, &doc.text, &res.new_text, None);
+        let alerts = st.alerts.clone();
         let doc = st.doc.clone();
         drop(st);
+        let _ = app.emit("host://alerts", &alerts);
         if let Some(d) = doc {
             let _ = app.emit("host://document", &d);
         }
@@ -117,6 +124,10 @@ fn resolve_text(shared: &Shared, args: &Value) -> Result<(String, String, bool),
     }
     let st = shared.lock().unwrap();
     let d = st.doc.as_ref().ok_or("Click into a text field first, then try again.")?;
+    // The last text box is no longer in use: never send (and charge for) old text (row 7).
+    if !d.active {
+        return Err("GSpot is not reading a text box now. Click in the text box that you want to use, then try again.".into());
+    }
     let whole = args["whole"].as_bool().unwrap_or(false);
     if !whole && !d.selected_text.trim().is_empty() {
         return Ok((d.selected_text.clone(), d.app_name.clone(), true));
@@ -206,10 +217,12 @@ async fn spot_check_inner(app: &AppHandle, shared: &Shared, cfg: Option<&LlmConf
         return Ok(json!({"stale": true, "checked": o.checked}));
     }
     let mut alerts = o.alerts.clone();
-    if let Some(d) = st.doc.as_ref() {
+    if let Some(d) = st.doc.clone() {
         if d.text != text {
             features::spotcheck::re_anchor(&mut alerts, &d.text);
         }
+        // Only alerts whose words are still in the text: a fixed word must not come back.
+        st.all_alerts.retain(|a| crate::textmap::slice_utf16(&d.text, a.u16_start, a.u16_end) == a.original);
     }
     st.spot_alerts = alerts;
     st.spot_doc_id = doc_id;

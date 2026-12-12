@@ -36,7 +36,7 @@ use windows::Win32::UI::Accessibility::{
 use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_SETSEL};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_RBUTTON, VK_V};
-use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, SendMessageTimeoutW, SetCursorPos, SetForegroundWindow, GA_ROOT, SMTO_ABORTIFHUNG};
+use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetWindowRect, GetWindowThreadProcessId, GUITHREADINFO, SendMessageTimeoutW, SetCursorPos, SetForegroundWindow, GA_ROOT, SMTO_ABORTIFHUNG};
 
 /// Text-unit conventions a provider may use for `TextUnit_Character`; found
 /// per element by probing (see `detect_mode`).
@@ -635,7 +635,9 @@ fn edit_rects(h: isize, text_len: usize, loc: usize, len: usize) -> Vec<Rect> {
     let line_of = |i: usize| send_message(h, EM_LINEFROMCHAR, i, 0);
     let lines = send_message(h, EM_GETLINECOUNT, 0, 0).unwrap_or(1).max(1);
     let line_top = |l: usize| -> Option<i32> { edit_pos(h, send_message(h, EM_LINEINDEX, l, 0)?).map(|p| p.1) };
-    // Line height: the distance between two neighbouring lines, else the client height (one-line field).
+    // Line height: the distance between two neighbouring lines, else the caret's height,
+    // else the client height of a small one-line field. Classic Notepad with one line has a
+    // tall client area: its height put the underline 20-29 px below the words (row 21).
     let mut client = RECT::default();
     let _ = unsafe { GetClientRect(hwnd_of(h), &mut client) };
     let lh = if lines > 1 {
@@ -644,7 +646,7 @@ fn edit_rects(h: isize, text_len: usize, loc: usize, len: usize) -> Vec<Rect> {
             _ => 16,
         }
     } else {
-        (client.bottom - client.top).clamp(8, 40)
+        caret_height(h).unwrap_or_else(|| (client.bottom - client.top).clamp(8, 22))
     };
     let (Some(first), Some(last)) = (line_of(loc), line_of(loc + len - 1)) else { return vec![] };
     let mut out = Vec::new();
@@ -676,6 +678,26 @@ fn edit_rects(h: isize, text_len: usize, loc: usize, len: usize) -> Vec<Rect> {
         }
     }
     out
+}
+
+/// The last caret height seen in each classic edit control (the caret leaves the control
+/// while the GSpot panel is in front, and the underline must not jump then).
+static CARET_H: Mutex<Option<(isize, i32)>> = Mutex::new(None);
+
+/// Height in pixels of the caret in edit control `h`: one line of its text.
+fn caret_height(h: isize) -> Option<i32> {
+    let tid = unsafe { GetWindowThreadProcessId(hwnd_of(h), None) };
+    if tid != 0 {
+        let mut gi = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        if unsafe { GetGUIThreadInfo(tid, &mut gi) }.is_ok() && gi.hwndCaret == hwnd_of(h) {
+            let ht = gi.rcCaret.bottom - gi.rcCaret.top;
+            if (4..=200).contains(&ht) {
+                *CARET_H.lock().unwrap() = Some((h, ht));
+                return Some(ht);
+            }
+        }
+    }
+    CARET_H.lock().unwrap().filter(|(w, _)| *w == h).map(|(_, ht)| ht)
 }
 
 fn verified(el: &Element, loc: usize, replacement: &str) -> Option<String> {

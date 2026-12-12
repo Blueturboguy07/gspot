@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import type { Ctx } from "../Panel";
-import { NoDoc, TitleBar, Empty, useFeature } from "../Panel";
+import { NoDoc, TitleBar, Empty, useFeature, ErrorNotice } from "../Panel";
 import * as I from "../../components/icons";
 
 interface ToneResult { too_short?: boolean; tones: { name: string; confidence: number }[]; summary: string }
@@ -15,7 +15,7 @@ export function Tone({ ctx }: { ctx: Ctx }) {
       <TitleBar title="Tone insights" onReload={() => f.run()} />
       <div className="panel__scroll">
         {f.loading && !d ? <div className="empty"><div className="spin" /><p style={{ marginTop: 16 }}>Detecting your tone.</p></div>
-        : f.error ? <div className="notice">{f.error}</div>
+        : f.error ? <ErrorNotice ctx={ctx} error={f.error} />
         : !d || d.too_short ? (
           <Empty icon={<I.ToneWave />} title="We couldn't detect your tone yet">Add more text to get tone insights.</Empty>
         ) : (

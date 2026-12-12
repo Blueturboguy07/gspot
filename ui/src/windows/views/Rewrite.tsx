@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Ctx } from "../Panel";
-import { Hero, NoDoc, Steps, TitleBar, useFeature, Empty } from "../Panel";
+import { Hero, NoDoc, Steps, TitleBar, useFeature, Empty, ErrorNotice } from "../Panel";
 import { ipc } from "../../lib/ipc";
 import { AUDIENCES, PARAPHRASE_STYLES, VOICES, wordDiff } from "../../lib/text";
 import * as I from "../../components/icons";
@@ -43,7 +43,7 @@ export function Paraphraser({ ctx }: { ctx: Ctx }) {
           <p>{f.data?.summary ?? (ctx.doc.selected_text ? "Rewrite the selected text in a new style." : "Rewrite your text in a new style, or select a passage to rewrite just that.")}</p>
         </Hero>
         {f.loading ? <Steps steps={["Reading your text", "Rewriting", "Polishing"]} active={f.step} />
-        : f.error ? <div className="notice">{f.error}</div>
+        : f.error ? <ErrorNotice ctx={ctx} error={f.error} />
         : f.data ? <RewriteResult ctx={ctx} original={src} rewritten={f.data.rewritten} usedSelection={f.data.used_selection} onBack={f.reset} />
         : (
           <>
@@ -79,7 +79,7 @@ export function Humanizer({ ctx }: { ctx: Ctx }) {
       </div>
       <div className="panel__scroll">
         {f.loading ? <div className="empty"><div className="spin" /><p style={{ marginTop: 16 }}>{["Analyzing your document", "Adopting the voice", "Humanizing"][Math.min(f.step, 2)]}</p></div>
-        : f.error ? <div className="notice">{f.error}</div>
+        : f.error ? <ErrorNotice ctx={ctx} error={f.error} />
         : f.data ? (
           <>
             <div className="section-label">Rewritten in {f.data.voice}</div>
@@ -144,7 +144,7 @@ export function Reactions({ ctx }: { ctx: Ctx }) {
           </div>
         )}
         {f.loading ? <Steps steps={["Reading as your audience", "Predicting reactions", "Writing questions"]} active={f.step} />
-        : f.error ? <div className="notice">{f.error}</div>
+        : f.error ? <ErrorNotice ctx={ctx} error={f.error} />
         : f.data?.too_short ? <Empty icon={<I.Pencil />} title="Not enough content to review">Text must be a minimum of 25 words to receive feedback.</Empty>
         : f.data ? (
           <>

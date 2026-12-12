@@ -23,6 +23,7 @@ pub mod settings;
 pub mod textmap;
 pub mod uia;
 pub mod updates;
+pub mod webtree;
 
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem};

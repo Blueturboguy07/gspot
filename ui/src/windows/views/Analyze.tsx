@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Ctx } from "../Panel";
-import { Hero, NoDoc, Steps, TitleBar, useFeature, Empty } from "../Panel";
+import { Hero, NoDoc, Steps, TitleBar, useFeature, Empty, ErrorNotice } from "../Panel";
 import { ipc } from "../../lib/ipc";
 import { LANGUAGES } from "../../lib/text";
 import * as I from "../../components/icons";
@@ -19,7 +19,7 @@ export function Translate({ ctx }: { ctx: Ctx }) {
         <div className="section-label" style={{ marginTop: 0 }}>Target language</div>
         <div className="select-wrap"><select className="select" value={target} onChange={(e) => ctx.updateSettings({ target_language: e.target.value })}>{LANGUAGES.map((l) => <option key={l}>{l}</option>)}</select></div>
         {f.loading ? <Steps steps={["Detecting language", "Translating"]} active={f.step} />
-        : f.error ? <div className="notice">{f.error}</div>
+        : f.error ? <ErrorNotice ctx={ctx} error={f.error} />
         : f.data ? (
           <>
             <div className="section-label">{f.data.detected_language ? `${f.data.detected_language} → ${target}` : target}</div>
@@ -54,7 +54,7 @@ export function Explain({ ctx }: { ctx: Ctx }) {
       <div className="panel__scroll">
         <Hero icon={<I.Book />} title="Explain It" />
         {f.loading ? <Steps steps={["Reading", "Explaining"]} active={f.step} />
-        : f.error ? <div className="notice">{f.error}</div>
+        : f.error ? <ErrorNotice ctx={ctx} error={f.error} />
         : f.data ? (
           <>
             <div className="section-label">{f.data.used_selection ? "Your selection, explained" : "The whole page, explained"}</div>
@@ -111,7 +111,7 @@ export function Rewriter({ ctx }: { ctx: Ctx }) {
       <div className="panel__scroll">
         <div className="hero" style={{ paddingBottom: 0 }}><div className="hero__icon"><I.Bolt /></div><h1 style={{ display: "flex", alignItems: "center", gap: 10 }}>AI Rewriter <button title="About" style={{ color: "#bcbcbc" }} onClick={() => ctx.toast("AI Rewriter finds words and phrases AI uses frequently, which can also appear in human writing. It suggests alternatives AI uses less often.")}><I.Info style={{ width: 20, height: 20 }} /></button></h1></div>
         {scan.loading && !data ? <Steps steps={["Scanning your text", "Checking common AI phrases", "Generating report"]} active={scan.step} />
-        : scan.error ? <div className="notice">{scan.error}</div>
+        : scan.error ? <ErrorNotice ctx={ctx} error={scan.error} />
         : !data || data.too_short ? <Empty icon={<I.Bolt />} title="AI Rewriter is ready to go">Write or paste text to see common AI phrases.</Empty>
         : total === 0 ? <Empty icon={<I.Check />} title="No AI phrases found">I didn't find any common AI writing phrases.</Empty>
         : (
@@ -162,7 +162,7 @@ export function Detector({ ctx }: { ctx: Ctx }) {
       <div className="panel__scroll">
         <div className="titlebar" style={{ gap: 8 }}><I.Scanner style={{ width: 22, height: 22 }} /> AI Detector</div>
         {f.loading ? <Steps steps={["Scanning your text", "Measuring rhythm and vocabulary", "Checking patterns"]} active={f.step} />
-        : f.error ? <div className="notice">{f.error}</div>
+        : f.error ? <ErrorNotice ctx={ctx} error={f.error} />
         : d?.too_short ? <Empty icon={<I.Pencil />} title="Write a little more">To receive feedback, your text must be 8 words or longer.</Empty>
         : d ? (
           <>
@@ -210,7 +210,7 @@ export function Plagiarism({ ctx }: { ctx: Ctx }) {
           <select className="select" style={{ width: "auto", padding: "6px 28px 6px 10px", fontSize: 14 }} value={style} onChange={(e) => ctx.updateSettings({ citation_style: e.target.value })}><option>APA</option><option>MLA</option><option>Chicago</option></select>
         </div>
         {f.loading ? <Steps steps={["Picking distinctive phrases", "Searching the web", "Comparing sources", "Building citations"]} active={f.step} />
-        : f.error ? <div className="notice">{f.error}</div>
+        : f.error ? <ErrorNotice ctx={ctx} error={f.error} />
         : d?.too_short ? <Empty icon={<I.Pencil />} title="Write a little more">Plagiarism checks need at least 20 words.</Empty>
         : d ? (
           <>

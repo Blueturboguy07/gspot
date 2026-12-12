@@ -138,8 +138,6 @@ impl State {
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 /// Recent answers of `is_docs`, so the parent walk runs once per element.
 static KNOWN: Mutex<Vec<(AXElement, bool)>> = Mutex::new(Vec::new());
-/// Browsers (pids) already asked for their full accessibility tree.
-static ENHANCED: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 /// Browsers (pids) where the magnifier entry was pressed: never press it again.
 static MAGNIFIED: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 
@@ -181,23 +179,15 @@ pub fn is_docs(el: &AXElement) -> bool {
     yes
 }
 
-/// Ask a browser for its full accessibility tree (once per process). Chrome
-/// builds the web page tree only for assistive tech that sets this.
+/// Ask a browser for its full accessibility tree (once per process; webtree.rs).
 pub fn enhance(pid: i32) {
-    let Ok(mut done) = ENHANCED.lock() else { return };
-    if done.contains(&pid) {
-        return;
-    }
-    done.push(pid);
-    let app = AXElement::application(pid);
-    let r = app.set_bool("AXEnhancedUserInterface", true);
-    log::info!("google docs: full accessibility tree asked from pid {pid}: {r:?}");
+    crate::webtree::ask_full(pid);
 }
 
 /// No editable element has focus: if the window in front is a Google Docs
 /// page, ask the browser for its full tree so the typing box shows up.
 pub fn bootstrap(pid: i32) {
-    if ENHANCED.lock().map(|d| d.contains(&pid)).unwrap_or(true) {
+    if crate::webtree::asked_full(pid) {
         return;
     }
     let app = AXElement::application(pid);

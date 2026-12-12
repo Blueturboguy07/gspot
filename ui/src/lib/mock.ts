@@ -54,7 +54,7 @@ const PUBLIK: PublikStatus = {
   available: true, can_provision: true, has_key: false, selected: false, state: "not_set_up", claim_state: "anonymous",
   balance_micros: null, balance_line: "", last_charge_label: null, week_label: null, model: "publik-balanced", model_served: null,
   justification: "The model that reads your sentences runs on a server, and the server time costs money.",
-  disclosure: { cost: "$0.00 to start. GSpot includes $0.05 of free use, once.", data: "Only the text you check is sent.", terms_url: "https://publikhq.com/terms" },
+  disclosure: { cost: "Every request is priced per use at a fixed, published price from your publik plan or balance, and every charge is visible on your dashboard.", data: "Only the text you check is sent.", terms_url: "https://publikhq.com/terms" },
   cta: { label: "Sign in with publik", url: "https://publikhq.com/claim", claimed: false }, later_label: "Later", first_run_owed: false,
   dashboard_url: "https://publikhq.com/dashboard", notice: null,
 };

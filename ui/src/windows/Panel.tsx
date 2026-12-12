@@ -165,7 +165,7 @@ function PermissionGate() {
         <button className="btn btn--primary" disabled={checking} onClick={async () => { setChecking(true); await ipc.permissionPrompt(); setChecking(false); }}>Open System Settings</button>
         <button className="btn btn--ghost" onClick={() => ipc.openUrl("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")}>Open the Accessibility list</button>
       </div>
-      <div className="notice" style={{ marginTop: 18 }}>If the switch is already on, turn it off and on again after a rebuild. macOS keys the grant to the app's signature.</div>
+      <div className="notice" style={{ marginTop: 18 }}>If GSpot is already switched on in the list and this panel does not change, switch it off and on again.</div>
     </div>
   );
 }
@@ -188,6 +188,28 @@ export function TitleBar({ title, right, onReload }: { title: string; right?: Re
         {onReload && <button title="Reload" onClick={onReload}><I.Refresh /></button>}
         {right}
       </div>
+    </div>
+  );
+}
+
+/**
+ * A failed request in a tool. When publik refused it for an empty balance, the one link that
+ * fixes it sits right under the message (row 10: the message says "at the link below").
+ */
+export function ErrorNotice({ ctx, error, onClose }: { ctx: Ctx; error: string; onClose?: () => void }) {
+  // The refusal updates the publik notice on the Rust side; read it now, not at the next poll.
+  useEffect(() => { ctx.refresh(); }, [error]);
+  const n = ctx.publik?.notice;
+  const link = n && n.kind === "exhausted" && n.link_url ? n : null;
+  return (
+    <div className="notice">
+      {error}
+      {(link || onClose) && (
+        <div className="row-actions" style={{ marginTop: 10 }}>
+          {link && <button className="btn btn--primary" onClick={() => ipc.openUrl(link.link_url)}>{link.link_label || "Add a plan or pack"}</button>}
+          {onClose && <button className="btn btn--ghost" onClick={onClose}>Close</button>}
+        </div>
+      )}
     </div>
   );
 }

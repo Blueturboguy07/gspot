@@ -184,6 +184,11 @@ pub fn set_tucked(app: &AppHandle, side: &str, tucked: bool, animate: bool, focu
                 let _ = t.hide();
             }
             if let Some(p) = &panel {
+                // A minimized panel counts as visible: bring it back first, or the G
+                // button and the edge tab do nothing (row 15).
+                if p.is_minimized().unwrap_or(false) {
+                    let _ = p.unminimize();
+                }
                 let (dx, dy, _, _) = panel_rect(&app, &side);
                 let (tx, ty) = LAST_POS.lock().unwrap().unwrap_or((dx, dy));
                 if animate && !p.is_visible().unwrap_or(false) {
@@ -252,6 +257,8 @@ pub fn create_windows(app: &AppHandle, side: &str) -> tauri::Result<()> {
         .position(x, y)
         .always_on_top(true)
         .resizable(true)
+        // macOS: the first click on a button acts while another app is in front (row 24).
+        .accept_first_mouse(true)
         .theme(Some(tauri::Theme::Dark))
         .visible(false)
         .build()?;

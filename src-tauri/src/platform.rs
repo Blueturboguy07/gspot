@@ -78,10 +78,16 @@ mod mac {
         /// The focused editable element of another process, with its role.
         pub fn focused_editable(&self) -> Option<(Element, String)> {
             let own = std::process::id() as i32;
+            let front = ax::frontmost_app();
+            // A browser builds the tree of its web pages only when asked (webtree.rs):
+            // ask each app once, the first time it is in front.
+            if let Some((pid, bid, _)) = front.as_ref() {
+                crate::webtree::wake(*pid, bid);
+            }
             // The system-wide query sometimes answers nothing for a browser
             // whose page has focus; ask the app in front directly then.
             let el = self.system.focused_element().or_else(|| {
-                let (pid, _, _) = ax::frontmost_app()?;
+                let (pid, _, _) = front.clone()?;
                 if pid == own {
                     return None;
                 }
@@ -95,6 +101,13 @@ mod mac {
             })?;
             if el.pid() == own {
                 return None;
+            }
+            // A browser's own text fields (address bar, find bar) are not writing
+            // surfaces: only a text box inside a web page counts.
+            if let Some((pid, bid, _)) = front.as_ref() {
+                if *pid == el.pid() && crate::webtree::is_browser(bid) && !crate::webtree::in_page(&el) {
+                    return None;
+                }
             }
             let role = el.role().unwrap_or_default();
             if is_editable(&el, &role) {
