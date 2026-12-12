@@ -25,7 +25,7 @@
       "entitlements": "Entitlements.plist"
     },
     "windows": {
-      "nsis": { "installMode": "currentUser", "customLanguageFiles": { "English": "nsis/English.nsh" } },
+      "nsis": { "installMode": "currentUser", "customLanguageFiles": { "English": "nsis/English.nsh" }, "installerHooks": "nsis/hooks.nsh" },
       "webviewInstallMode": { "type": "downloadBootstrapper" }
     }
   },

@@ -91,6 +91,16 @@ for `darwin-<arch>-app`, then `darwin-<arch>` (`aarch64` or `x86_64`). A copy of
 on Apple silicon reads `darwin-aarch64` and updates to the universal app. Intel Macs had no GSpot
 before; they install the universal dmg once.
 
+The Windows program file is `GSpot.exe` from 0.2.8 on (`src-tauri/tauri.windows.conf.json`,
+`mainBinaryName`). Up to 0.2.7 it was `grammarlama.exe`, and the shortcut tooltip said
+"grammarlama". The Mac app keeps `Contents/MacOS/grammarlama`. Tauri's installer deletes the old
+file, moves the Start menu and desktop shortcuts and writes `MainBinaryName` into the uninstall
+entry. `src-tauri/nsis/hooks.nsh` closes a running `grammarlama.exe`, moves a taskbar pin and
+removes an old file at uninstall. Before a release with a new file name, run
+`tests/updater/rename-windows.ps1 -From <old> -NewInstaller <setup.exe>` on a clean Windows
+machine: it updates the old version the way the updater does and checks the shortcuts, the uninstall
+entry and the restarted process.
+
 ### Dmg window
 
 `src-tauri/dmg/DS_Store` and `src-tauri/dmg/background.tiff` give the dmg window its background

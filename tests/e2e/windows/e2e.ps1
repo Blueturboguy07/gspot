@@ -297,6 +297,13 @@ try {
   if ($inst.ExitCode -eq 0 -and $exe) { Pass "silent install" "$($exe.FullName) ($([math]::Round($exe.Length / 1MB, 1)) MB)" } else { Fail "silent install" "exit $($inst.ExitCode), files: $((Get-ChildItem $dir -ErrorAction SilentlyContinue | ForEach-Object Name) -join ', ')"; throw "not installed" }
   $lnk = Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter "GSpot*.lnk" -ErrorAction SilentlyContinue | Select-Object -First 1
   if ($lnk) { Pass "Start menu shortcut" $lnk.Name } else { SoftFail "Start menu shortcut" "none found" }
+  # Blind test r2, row 31: the program file is GSpot.exe, and the shortcut and the uninstall entry name it.
+  if ($exe.Name -eq "GSpot.exe") { Pass "the program file is GSpot.exe" $exe.Name } else { Fail "the program file is GSpot.exe" $exe.Name }
+  if ($lnk) {
+    $target = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk.FullName).TargetPath
+    if ($target -eq $exe.FullName) { Pass "the Start menu shortcut opens GSpot.exe" $target } else { Fail "the Start menu shortcut opens GSpot.exe" $target }
+  }
+  if ($reg -and $reg.DisplayIcon -like "*\GSpot.exe*") { Pass "the uninstall entry names GSpot.exe" "$($reg.DisplayIcon)" } else { Fail "the uninstall entry names GSpot.exe" "$($reg.DisplayIcon)" }
 
   # --- 2. Self-test (optional: provisions a real publik install) -----------------------
   if ($SelfTest) {

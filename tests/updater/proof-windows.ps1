@@ -140,7 +140,7 @@ $reopened = $lines | Where-Object { $_.version -eq $vN1 } | Select-Object -First
 Write-Host "reopened by the installer: $(if ($reopened) { "yes, reported $($reopened.version) result=$($reopened.result)" } else { 'no self-test line (the app may have opened normally)' })"
 "reopened_report=$(if ($reopened) { $reopened | ConvertTo-Json -Compress } else { 'none' })" | Set-Content "$Out\reopen.txt"
 # The installer ran with /R: GSpot must be running again, as a new process, from the install folder.
-$again = @(Get-Process -Name grammarlama -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $selfTestPid -and $_.Path -like "$env:LOCALAPPDATA\GSpot\*" })
+$again = @(Get-Process -Name grammarlama, GSpot -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $selfTestPid -and $_.Path -like "$env:LOCALAPPDATA\GSpot\*" })
 Check "[good] the installer opened GSpot again (restart after install)" ($again.Count -ge 1 -or $null -ne $reopened) "pids: $(($again | ForEach-Object Id) -join ',')"
 Check "[good] the installer has finished" ($null -eq (Updater-Installers)) ""
 Stop-App

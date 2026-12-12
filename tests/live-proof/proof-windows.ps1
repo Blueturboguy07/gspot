@@ -89,7 +89,8 @@ function Click-Center($el) { $r = $el.Current.BoundingRectangle; [Mouse]::Click(
 function Installed-Exe { Get-ChildItem (Join-Path $env:LOCALAPPDATA "GSpot") -Filter *.exe -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike "uninstall*" } | Select-Object -First 1 }
 function Disk-Version { $e = Installed-Exe; if ($e) { return $e.VersionInfo.ProductVersion } else { return "" } }
 function Reg-Version { $r = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like "GSpot*" } | Select-Object -First 1; if ($r) { return $r.DisplayVersion } else { return "" } }
-function App-Procs { @(Get-Process -Name grammarlama -ErrorAction SilentlyContinue) }
+# 0.2.7 and older run as grammarlama.exe, 0.2.8 and newer as GSpot.exe (blind-test row #31).
+function App-Procs { @(Get-Process -Name grammarlama, GSpot -ErrorAction SilentlyContinue) }
 function Proc-Version($p) { try { return $p.MainModule.FileVersionInfo.ProductVersion } catch { return "" } }
 function Installer-Procs { @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "GSpot*installer*" -or $_.Name -like "GSpot_*setup*" }) }
 function Updater-Dirs { @(Get-ChildItem $env:TEMP -Directory -Filter "GSpot-*-updater-*" -ErrorAction SilentlyContinue) }
@@ -313,6 +314,19 @@ if ($mode -eq "no-update") {
   Check "[Restart] GSpot runs again (the installer opened it)" (Wait-Until 60 { @(App-Procs | Where-Object { $_.Id -ne $oldPid }).Count -ge 1 }) "$((App-Procs | ForEach-Object { "$($_.Id) $($_.Path)" }) -join '; ')"
   $new = @(App-Procs | Where-Object { $_.Id -ne $oldPid }) | Select-Object -First 1
   Check "[Restart] the running process is $want (file version of its image)" ($new -and (Proc-Version $new) -eq $want) "$(if ($new) { Proc-Version $new })"
+  # The program file of the new version, the shortcuts and the uninstall entry agree (row #31: the
+  # file name changed from grammarlama.exe to GSpot.exe in 0.2.8).
+  $exeNow = Installed-Exe
+  $left = @(Get-ChildItem (Join-Path $env:LOCALAPPDATA "GSpot") -Filter *.exe -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike "uninstall*" } | ForEach-Object Name)
+  Check "[Restart] one program file in the install folder" ($left.Count -eq 1) ($left -join ", ")
+  Check "[Restart] the running process is that file" ($new -and $exeNow -and $new.Path -eq $exeNow.FullName) "$(if ($new) { $new.Path })"
+  $sh = New-Object -ComObject WScript.Shell
+  foreach ($lnk in @("$env:APPDATA\Microsoft\Windows\Start Menu\Programs\GSpot.lnk", "$([Environment]::GetFolderPath('Desktop'))\GSpot.lnk")) {
+    if (Test-Path $lnk) { $t = $sh.CreateShortcut($lnk).TargetPath; Check "[Restart] $(Split-Path $lnk -Leaf) in $(Split-Path (Split-Path $lnk) -Leaf) opens the new file" ($exeNow -and $t -eq $exeNow.FullName) $t }
+    else { Note "shortcut $lnk" "not there" }
+  }
+  $ent = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like "GSpot*" } | Select-Object -First 1
+  Check "[Restart] the uninstall entry names the new file" ($ent -and $exeNow -and $ent.DisplayIcon -like "*$($exeNow.Name)*") "$(if ($ent) { $ent.DisplayIcon })"
   Shot "restarted"
   Start-Sleep 15
   # The installer opened the new version without this job's environment, so that process asks the
