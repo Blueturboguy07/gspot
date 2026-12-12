@@ -206,10 +206,16 @@ pub fn shift_alerts(list: &mut Vec<Alert>, start: usize, end: usize, replacement
             return true;
         }
         if a.u16_start >= end {
+            // An engine id is "<stable hash>-<start>": it moves with the words, so the id the next
+            // lint gives them is the same, and a card shown before that lint still works.
+            let moved_id = a.id == format!("{:x}-{}", a.stable_hash, a.start);
             a.u16_start = mv(a.u16_start, d16);
             a.u16_end = mv(a.u16_end, d16);
             a.start = mv(a.start, dch);
             a.end = mv(a.end, dch);
+            if moved_id {
+                a.id = format!("{:x}-{}", a.stable_hash, a.start);
+            }
             return true;
         }
         false
@@ -631,6 +637,19 @@ mod tests {
         }
         assert_eq!(text, "I discuss it. There car is to fast.");
         assert!(list.is_empty());
+    }
+
+    #[test]
+    fn an_engine_id_moves_with_its_words() {
+        let text = "I dicuss it. Their car.";
+        let mut a2 = alert("x", text, "Their", "There");
+        a2.stable_hash = 0xabc;
+        a2.id = format!("{:x}-{}", a2.stable_hash, a2.start);
+        let a1 = alert("a1", text, "dicuss", "discuss");
+        let mut list = vec![a1.clone(), a2];
+        shift_alerts(&mut list, a1.u16_start, a1.u16_end, "discuss", text, Some("a1"));
+        assert_eq!(list[0].start, 14);
+        assert_eq!(list[0].id, "abc-14", "the same id the next lint gives these words");
     }
 
     #[test]
