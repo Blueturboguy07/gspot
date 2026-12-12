@@ -206,20 +206,24 @@ pub fn shift_alerts(list: &mut Vec<Alert>, start: usize, end: usize, replacement
             return true;
         }
         if a.u16_start >= end {
-            // An engine id is "<stable hash>-<start>": it moves with the words, so the id the next
-            // lint gives them is the same, and a card shown before that lint still works.
-            let moved_id = a.id == format!("{:x}-{}", a.stable_hash, a.start);
             a.u16_start = mv(a.u16_start, d16);
             a.u16_end = mv(a.u16_end, d16);
             a.start = mv(a.start, dch);
             a.end = mv(a.end, dch);
-            if moved_id {
-                a.id = format!("{:x}-{}", a.stable_hash, a.start);
-            }
             return true;
         }
         false
     });
+}
+
+/// A re-check keeps the id of an alert whose words are where an earlier alert of the same kind
+/// was (after an Accept moved them): a card shown before the re-check still works.
+pub fn keep_ids(new: &mut [Alert], old: &[Alert]) {
+    for a in new.iter_mut() {
+        if let Some(o) = old.iter().find(|o| o.stable_hash == a.stable_hash && o.u16_start == a.u16_start && o.u16_end == a.u16_end) {
+            a.id = o.id.clone();
+        }
+    }
 }
 
 /// Where the alert's words are in `text` now: its own range when the words are still there,
@@ -419,7 +423,10 @@ fn tick(app: &AppHandle, shared: &Shared, watcher: &platform::Watcher, engine: &
             if let Some(d) = st.doc.clone() {
                 st.status.linting = true;
                 let all = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.check(&d.text))) {
-                    Ok(v) => v,
+                    Ok(mut v) => {
+                        keep_ids(&mut v, &st.all_alerts);
+                        v
+                    }
                     Err(_) => {
                         log::error!("engine panicked on a {}-char document; keeping previous alerts", d.text.len());
                         st.all_alerts.clone()
@@ -640,16 +647,17 @@ mod tests {
     }
 
     #[test]
-    fn an_engine_id_moves_with_its_words() {
+    fn a_recheck_keeps_the_id_of_moved_words() {
         let text = "I dicuss it. Their car.";
-        let mut a2 = alert("x", text, "Their", "There");
-        a2.stable_hash = 0xabc;
-        a2.id = format!("{:x}-{}", a2.stable_hash, a2.start);
         let a1 = alert("a1", text, "dicuss", "discuss");
-        let mut list = vec![a1.clone(), a2];
+        let mut list = vec![a1.clone(), alert("their-old-id", text, "Their", "There")];
+        list[1].stable_hash = 0xabc;
         shift_alerts(&mut list, a1.u16_start, a1.u16_end, "discuss", text, Some("a1"));
-        assert_eq!(list[0].start, 14);
-        assert_eq!(list[0].id, "abc-14", "the same id the next lint gives these words");
+        let new_text = "I discuss it. Their car.";
+        let mut fresh = vec![alert("abc-14", new_text, "Their", "There")];
+        fresh[0].stable_hash = 0xabc;
+        keep_ids(&mut fresh, &list);
+        assert_eq!(fresh[0].id, "their-old-id", "the card on screen still names this alert");
     }
 
     #[test]
