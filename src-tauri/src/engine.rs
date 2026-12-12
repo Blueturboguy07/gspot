@@ -145,8 +145,127 @@ fn word_fixes(kind: LintKind, source: &[char], start: usize, original: &str, mut
     } else if let Some(w) = SHORT_WORDS.iter().find(|w| original == low && swapped(original, w)) {
         // Harper offers "out" for "ot", never "to".
         fixes.insert(0, w.to_string());
+    } else if let Some(d) = doubled_letter_fix(original, &fixes) {
+        // Harper offers "mi spelled" for "mispelled", "misled" for "mispeled", "writhing" for "writting".
+        fixes.retain(|f| !f.eq_ignore_ascii_case(&d));
+        fixes.insert(0, d);
     }
     Some(fixes)
+}
+
+fn is_swear(w: &str) -> bool {
+    FstDictionary::curated().get_word_metadata_str(&w.to_lowercase()).map(|m| m.is_swear()).unwrap_or(false)
+}
+
+/// The most common misspelling: one letter typed twice, or once where it doubles ("mispelled",
+/// "writting", "adress"), at most two of them. Words of six letters or more ("noone" is "no one",
+/// not "none"). One clear dictionary word, or the one Harper also offers; None when unclear.
+fn doubled_letter_fix(original: &str, fixes: &[String]) -> Option<String> {
+    let low = original.to_lowercase();
+    if low.chars().count() < 6 || !low.chars().all(char::is_alphabetic) {
+        return None;
+    }
+    let dict = FstDictionary::curated();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    seen.insert(low.clone());
+    let mut frontier = vec![low];
+    for _ in 0..2 {
+        let mut next: Vec<String> = Vec::new();
+        for w in &frontier {
+            let cs: Vec<char> = w.chars().collect();
+            for k in 0..cs.len() {
+                let mut d = cs.clone();
+                d.insert(k, cs[k]);
+                next.push(d.into_iter().collect());
+                if k + 1 < cs.len() && cs[k + 1] == cs[k] {
+                    let mut u = cs.clone();
+                    u.remove(k);
+                    next.push(u.into_iter().collect());
+                }
+            }
+        }
+        next.retain(|w| seen.insert(w.clone()));
+        let mut hits: Vec<&String> = next.iter().filter(|w| dict.contains_exact_word_str(w) && !is_swear(w)).collect();
+        hits.sort();
+        hits.dedup();
+        let pick = match hits.as_slice() {
+            [] => None,
+            [one] => Some(one.to_string()),
+            many => fixes.iter().map(|f| f.to_lowercase()).find(|f| many.iter().any(|h| h.as_str() == f.as_str())),
+        };
+        if let Some(p) = pick {
+            let upper = original.chars().next().map(char::is_uppercase).unwrap_or(false);
+            let mut cs = p.chars();
+            return Some(if upper { cs.next().map(|f| f.to_uppercase().collect::<String>() + cs.as_str()).unwrap_or_default() } else { p });
+        }
+        if !hits.is_empty() {
+            return None;
+        }
+        frontier = next;
+    }
+    None
+}
+
+/// Drop choices that make the sentence wrong or rude (blind test #19): a possessive for a plain
+/// typo ("dicuss" → "discus's"), a swear word ("dick's"), "There's" before "is" ("There's is").
+fn clean_suggestions(kind: LintKind, source: &[char], end: usize, original: &str, fixes: &mut Vec<String>) {
+    let spelling = matches!(kind, LintKind::Spelling | LintKind::Typo);
+    let next: String = source[end.min(source.len())..].iter().skip_while(|c| c.is_whitespace()).take_while(|c| c.is_alphanumeric() || matches!(c, '\'' | '’')).collect::<String>().to_lowercase();
+    // Not "been" or "had": "It's been", "It's had" are right.
+    let be_next = matches!(next.as_str(), "is" | "are" | "was" | "were" | "am" | "has" | "have" | "be");
+    let typed_apostrophe = original.contains(['\'', '’']);
+    let swear_typed = is_swear(original);
+    let mut seen = std::collections::HashSet::new();
+    fixes.retain_mut(|f| {
+        if !original.ends_with(char::is_whitespace) {
+            let keep = f.trim_end().len();
+            f.truncate(keep); // Harper's "They're " would leave two spaces
+        }
+        let possessive = f.ends_with("'s") || f.ends_with("’s");
+        let keep = !(possessive && be_next)
+            && !(spelling && possessive && !typed_apostrophe && f.replace(['\'', '’'], "").to_lowercase() != original.to_lowercase())
+            && !(spelling && !swear_typed && is_swear(f.as_str()));
+        keep && seen.insert(f.clone())
+    });
+}
+
+/// Harper rules whose finds are plain mistakes ("need too fix", "could of"), shown in red,
+/// whatever kind Harper gives them.
+const CORRECTNESS_RULES: &[&str] = &["ToTwoToo", "ModalOf", "NounVerbConfusion", "Everyday", "ThenThan", "AnA"];
+
+/// Harper rules that swap one word for another: the card says which, in plain words.
+const SWAP_RULES: &[&str] = &[
+    "ToTwoToo", "TheirToThere", "ThereToTheir", "TheirToTheyre", "ItsContraction", "ItsPossessive", "ThenThan", "NounVerbConfusion", "ToLoseTooLoose", "AnA", "ModalOf", "Everyday", "PronounVerbAgreement",
+    "PronounInflectionBe",
+];
+
+/// The card's message without Harper's backticks and grammar terms (blind test #17):
+/// "Use “to” here, not “too”." instead of "Use the infinitive marker `to` here instead of the adverb `too`, ...".
+fn plain_message(rule: &str, original: &str, suggestion: Option<&str>, message: &str) -> String {
+    match suggestion {
+        Some(s) if !s.is_empty() && SWAP_RULES.contains(&rule) => format!("Use “{s}” here, not “{original}”."),
+        Some(s) if matches!(rule, "SpellCheck" | "SplitWords") && !s.contains(char::is_whitespace) => "This word looks misspelled.".into(),
+        _ => plain_quotes(message),
+    }
+}
+
+/// `to` → “to”.
+fn plain_quotes(message: &str) -> String {
+    let mut open = true;
+    message
+        .chars()
+        .map(|c| {
+            if c != '`' {
+                return c;
+            }
+            open = !open;
+            if open {
+                '”'
+            } else {
+                '“'
+            }
+        })
+        .collect()
 }
 
 pub struct Engine {
@@ -166,9 +285,11 @@ impl Engine {
         let map = TextMap::new(text);
         let doc = Document::new_plain_english_curated(text);
         let source = doc.get_source();
-        let lints = self.group.lint(&doc);
+        // The same lints, in the same order, as `self.group.lint(&doc)`, with each rule's name.
+        let lints: Vec<_> = self.group.organized_lints(&doc).into_iter().flat_map(|(rule, lints)| lints.into_iter().map(move |l| (rule.clone(), l))).collect();
         let mut out: Vec<Alert> = Vec::with_capacity(lints.len());
-        for lint in lints {
+        let mut fixes = crate::rules::Fixes::new();
+        for (rule, lint) in lints {
             let start = lint.span.start.min(source.len());
             let end = lint.span.end.min(source.len()).max(start);
             if end == start {
@@ -192,6 +313,12 @@ impl Engine {
             suggestions.dedup();
             let kind = lint.lint_kind;
             let Some(mut suggestions) = word_fixes(kind, source, start, &original, suggestions) else { continue };
+            clean_suggestions(kind, source, end, &original, &mut suggestions);
+            if matches!(kind, LintKind::Spelling | LintKind::Typo) && !original.contains(char::is_whitespace) {
+                if let Some(f) = suggestions.first() {
+                    fixes.insert(start, (end, f.clone()));
+                }
+            }
             let (mut start, mut end, mut original) = (start, end, original);
             // Harper only measures the long sentence. Offer the lossless split at its middle
             // joint, on the joint's own words (", and it" → ". It"); with no joint there is
@@ -204,12 +331,17 @@ impl Engine {
                 original = source[start..end].iter().collect();
                 suggestions.push(new);
             }
-            let category = category_for(kind);
-            let title = title_for(kind, &original, suggestions.first().map(|s| s.as_str()), &lint.message);
-            let message = if matches!(kind, LintKind::Readability) {
-                format!("{} Two sentences read faster. The split keeps every word.", lint.message.trim())
+            let plain_mistake = CORRECTNESS_RULES.contains(&rule.as_str());
+            let category = if plain_mistake { Category::Correctness } else { category_for(kind) };
+            let title = if plain_mistake && matches!(kind, LintKind::WordChoice | LintKind::Miscellaneous) {
+                "Use the right word".to_string()
             } else {
-                lint.message.clone()
+                title_for(kind, &original, suggestions.first().map(|s| s.as_str()), &lint.message)
+            };
+            let message = if matches!(kind, LintKind::Readability) {
+                format!("{} Two sentences read faster. The split keeps every word.", plain_quotes(lint.message.trim()))
+            } else {
+                plain_message(&rule, &original, suggestions.first().map(|s| s.as_str()), &lint.message)
             };
             let stable_hash = stable_hash(&kind.to_string(), &original, suggestions.first().map(|s| s.as_str()));
             let id = format!("{:x}-{}", stable_hash, start);
@@ -229,10 +361,12 @@ impl Engine {
                 stable_hash,
             });
         }
+        out.extend(crate::rules::check(text, &map, &fixes));
         out.extend(wordy_rules(text, &map));
         out.extend(delivery_rules(text, &map));
         out.extend(engagement_rules(text, &map));
         // Remove overlapping duplicates (keep the first, higher-priority entry).
+        // At the same start a rule alert (priority 8) wins over Harper's ("Their is" over "Their").
         out.sort_by(|a, b| a.start.cmp(&b.start).then(a.priority.cmp(&b.priority)));
         let mut kept: Vec<Alert> = Vec::with_capacity(out.len());
         for a in out {
@@ -473,7 +607,7 @@ fn engagement_rules(text: &str, map: &TextMap) -> Vec<Alert> {
 }
 
 /// byte offset → char index table (len = bytes + 1)
-fn char_prefix(text: &str) -> Vec<usize> {
+pub(crate) fn char_prefix(text: &str) -> Vec<usize> {
     let mut v = vec![0usize; text.len() + 1];
     let mut ci = 0;
     let mut last = 0;
@@ -506,6 +640,310 @@ mod tests {
     }
     fn accept(text: &str, a: &Alert) -> String {
         crate::textmap::splice_utf16(text, a.u16_start, a.u16_end - a.u16_start, &a.suggestions[0])
+    }
+
+    // ------------------------------------------------ rules.rs and the blind test (round 2)
+
+    const BLIND_TEXT: &str = "I recieved you're email yesterday and I definately want to dicuss it farther. Their is two things we need too fix.";
+
+    /// The text after the first suggestion of every alert is accepted, from the end to the start.
+    fn accept_all(text: &str) -> String {
+        let mut alerts = check(text);
+        alerts.sort_by(|a, b| b.u16_start.cmp(&a.u16_start));
+        let mut out = text.to_string();
+        let mut limit = usize::MAX;
+        for a in &alerts {
+            if a.suggestions.is_empty() || a.u16_end > limit {
+                continue;
+            }
+            out = accept(&out, a);
+            limit = a.u16_start;
+        }
+        out
+    }
+
+    #[test]
+    fn the_blind_test_text_comes_out_right() {
+        assert_eq!(accept_all(BLIND_TEXT), "I received your email yesterday and I definitely want to discuss it further. There are two things we need to fix.", "{:?}", pairs(BLIND_TEXT));
+        let got = pairs(BLIND_TEXT);
+        for (o, s) in [("recieved", "received"), ("you're", "your"), ("definately", "definitely"), ("dicuss", "discuss"), ("farther", "further"), ("Their is", "There are"), ("too", "to")] {
+            assert!(got.contains(&(o.to_string(), s.to_string())), "{o} -> {s} in {got:?}");
+        }
+        assert!(check(BLIND_TEXT).iter().all(|a| a.category == Category::Correctness), "{got:?}");
+        // After GSpot's own fix "Their" -> "There" the sentence still needs "are".
+        assert_eq!(pairs("There is two things we need to fix."), vec![("There is".to_string(), "There are".to_string())]);
+        assert_eq!(pairs("There's two things we need to fix."), vec![("There's".to_string(), "There are".to_string())]);
+        let line = "Me and him goes to class everyday, its to early for me.";
+        assert_eq!(accept_all(line), "He and I go to class every day, it's too early for me.", "{:?}", pairs(line));
+        assert!(check(line).iter().all(|a| a.category == Category::Correctness), "{:?}", pairs(line));
+    }
+
+    /// (rule kind, text, words underlined, first suggestion)
+    const RULE_FINDS: &[(&str, &str, &str, &str)] = &[
+        ("ThereAre", "Their is two things we need to fix.", "Their is", "There are"),
+        ("ThereAre", "There is two things we need to fix.", "There is", "There are"),
+        ("ThereAre", "There's two things we need to fix.", "There's", "There are"),
+        ("ThereAre", "There was three people at the door.", "There was", "There were"),
+        ("ThereAre", "I think there is several reasons for that.", "there is", "there are"),
+        ("ThereAre", "There is many reasons to stay.", "There is", "There are"),
+        ("ThereAre", "There's 3 issues with the build.", "There's", "There are"),
+        ("ThereAre", "There is two big problems here.", "There is", "There are"),
+        ("ThereAre", "There is two of us now.", "There is", "There are"),
+        ("ThereAre", "Honestly, there's hundreds of them.", "there's", "there are"),
+        ("ThereAre", "And their is two ways to do it.", "their is", "there are"),
+        ("ThereTheyre", "There going home now.", "There", "They're"),
+        ("ThereTheyre", "I think there coming tomorrow.", "there", "they're"),
+        ("ThereTheyre", "There looking for you.", "There", "They're"),
+        ("YourYoure", "Your welcome to join us.", "Your", "You're"),
+        ("YourYoure", "Your going to love it.", "Your", "You're"),
+        ("YourYoure", "Thanks! Your welcome.", "Your", "You're"),
+        ("YourYoure", "Your not ready yet.", "Your", "You're"),
+        ("YourYoure", "I know your trying to help.", "your", "you're"),
+        ("YourYoure", "Your supposed to call first.", "Your", "You're"),
+        ("YourYoure", "Your right.", "Your", "You're"),
+        ("YourYoure", "Your the best.", "Your", "You're"),
+        ("YourYoure", "Your gonna love it.", "Your", "You're"),
+        ("YoureYour", "I received you're email yesterday.", "you're", "your"),
+        ("YoureYour", "Thanks for you're help.", "you're", "your"),
+        ("YoureYour", "What is you're name?", "you're", "your"),
+        ("YoureYour", "How's you're mom doing?", "you're", "your"),
+        ("YoureYour", "You're email was great.", "You're", "Your"),
+        ("YoureYour", "Do you're own thing.", "you're", "your"),
+        ("YoureYour", "I like you're idea.", "you're", "your"),
+        ("YoureYour", "Is this in you're car?", "you're", "your"),
+        ("YoureYour", "I need you're advice on this.", "you're", "your"),
+        ("FurtherFarther", "I want to discuss it farther.", "farther", "further"),
+        ("FurtherFarther", "We will look into it farther next week.", "farther", "further"),
+        ("FurtherFarther", "Closed until farther notice.", "farther", "further"),
+        ("FurtherFarther", "Please send farther details.", "farther", "further"),
+        ("FurtherFarther", "Can you explain this farther?", "farther", "further"),
+        ("FurtherFarther", "She wants to farther her career.", "farther", "further"),
+        ("FurtherFarther", "We need to talk about this farther.", "farther", "further"),
+        ("ItsToo", "Its to early for me.", "Its to", "It's too"),
+        ("ItsToo", "I left because its to late.", "its to", "it's too"),
+        ("ItsToo", "Its too late now.", "Its", "It's"),
+        ("ToToo", "It's to early for this.", "to", "too"),
+        ("ToToo", "That is to bad.", "to", "too"),
+        ("ToToo", "I'm to tired to go.", "to", "too"),
+        ("ToToo", "The room was way to small.", "to", "too"),
+        ("ToToo", "It seems to expensive for us.", "to", "too"),
+        ("ToToo", "It's just to much.", "to", "too"),
+        ("ToToo", "The test was to hard.", "to", "too"),
+        ("SubjectPronoun", "Me and him goes to class every day.", "Me and him goes", "He and I go"),
+        ("SubjectPronoun", "Me and her went to the store.", "Me and her", "She and I"),
+        ("SubjectPronoun", "Me and him are friends.", "Me and him", "He and I"),
+        ("SubjectPronoun", "Him and me was late.", "Him and me was", "He and I were"),
+        ("ThankYou", "Thanks you for the help.", "Thanks", "Thank"),
+        ("SeenSaw", "I seen him yesterday.", "seen", "saw"),
+        ("SeenSaw", "We seen it on TV.", "seen", "saw"),
+        ("BetweenYouAndMe", "Between you and I, it was bad.", "I", "me"),
+        ("BetweenYouAndMe", "This stays between him and I.", "I", "me"),
+        ("BetweenYouAndMe", "It means a lot to you and I.", "I", "me"),
+        ("PluralVerb", "The results is ready.", "is", "are"),
+        ("PluralVerb", "My parents was happy.", "was", "were"),
+        ("FewerLess", "Less people came than expected.", "Less", "Fewer"),
+        ("FewerLess", "We had less mistakes this time.", "less", "fewer"),
+        ("EveryoneIs", "Everyone are invited.", "are", "is"),
+        ("EveryoneIs", "Everyone have their own opinion.", "have", "has"),
+        ("EveryoneIs", "Everybody were there.", "were", "was"),
+    ];
+
+    /// Sentences no rule may flag: correct ones close to a rule's mistake, and a few slips the
+    /// rules leave alone on purpose ("There's two hours left", "Life is to short").
+    const RULE_CLEAN: &[&str] = &[
+        "There is one thing we need to fix.", "There are two things we need to fix.", "There were three people.", "The store there is two blocks away.", "The house over there is two stories tall.",
+        "There is two-thirds of a cake left.", "There's two hours left.", "There is 2 GB of space.", "There's a lot of people here.", "There is lots of time.", "Is there two of them?",
+        "There is both good and bad news.", "There's some milk.", "There is no reason.", "Their house is big.", "They're going home.", "There being no objection, the motion passed.",
+        "Is there going to be a party?", "There's going to be trouble.", "People out there going crazy.", "There goes my plan.", "There, going home now.", "I went there going fast.",
+        "There is two dollars left.", "There's 10 minutes to go.", "You're welcome.", "You're right.", "You're home.", "You're family.", "You're friends with Sam.", "You're going to love it.",
+        "You're a genius.", "You're not ready.", "Your welcome package is in the mail.", "Thanks for your welcome.", "Your welcome email went out.", "Turn to your right.", "On your right.",
+        "Your right hand is cold.", "It's your doing.", "Your writing is great.", "Your going-away party was fun.", "Bring your A game.", "I think you're right.", "I know you're busy.",
+        "I hope you're well.", "I see you're new here.", "I heard you're moving.", "I'm glad you're home.", "If you're sure, go ahead.", "You're toast.", "You're in trouble.",
+        "You're part of the team.", "You're done.", "You're kind.", "You're fun.", "You're hired.", "You're it.", "You're next.", "You're up.", "You're welcome back anytime.",
+        "It looks like you're ready.", "I love you're here.", "I can tell you're tired.", "When you're ready, call me.", "Now you're talking.", "You're the boss.", "You're my best friend.",
+        "You're both right.", "You're all set.", "I'm surprised you're single.", "You're French.", "You're human.", "You're twenty.", "You're 21.", "You're history.", "You're team captain now.",
+        "Your not knowing was a problem.", "Thanks for your not smoking.", "Your so-called friend left.", "your own thing", "You're owned.", "I got you're right.", "Let me know if you're free.",
+        "I bet you're tired.", "Tell me when you're done.", "You're kidding.", "You're welcome, man.", "You're crazy.", "You're too kind.", "I said you're welcome.", "You're dead meat.",
+        "Here's what you're missing.", "What you're seeing is normal.", "That's what you're for.", "We walked farther than we planned.", "The town is farther away.", "How much farther is it?",
+        "She lives farther down the road.", "I can't walk any farther.", "They drove farther north.", "The farther side of the lake.", "He threw it farther.", "We went farther.",
+        "She ran farther than him.", "The farther bank was steep.", "Let's discuss it further.", "We explored farther up the river.", "Push the boat farther out.", "Move it farther from the wall.",
+        "Nothing could be farther from the truth.", "It's too early.", "Its color is too bright.", "The plan is to clean the house.", "The goal is to slow down.", "I want to go to bed early.",
+        "I got to bed late.", "The plan is to fast for a day.", "We look to good governance.", "The trip is to early America.", "Way to go!", "The way to big savings is here.",
+        "I have to leave early.", "It is to be expected.", "He came to early voting.", "This is to show that it works.", "The answer is to wait.", "I want to be early.", "We moved to high ground.",
+        "I wrote to many people.", "The letters are to many people.", "Give it to me.", "Its to-do list is long.", "The dog wagged its tail too.", "It is due to bad weather.",
+        "We went from bad to worse.", "He is to blame.", "Feel free to ask.", "I am going to sleep early.", "She is to marry him.", "This is to hard rock what jazz is to pop.",
+        "He and I go to class.", "Me and him, we go way back.", "Me too.", "Me and my friends went out.", "Between me and him, it was fine.", "Him and I went.", "Thanks, you were great.",
+        "Thank you for the help.", "I have seen him.", "Have you seen it?", "I've seen him.", "Where have you seen it?", "Are you seen by a doctor?", "You seen?", "I'm seen as a leader.",
+        "Between you and me, it was bad.", "You and I should talk.", "I gave it to you and I left.", "This is for you and I hope you like it.", "He and I agree.", "The news is good.",
+        "The series is over.", "One of the results is ready.", "The number of results is small.", "The United States is big.", "The lens is dirty.", "The bus is late.",
+        "The glasses are on the table.", "The data is clear.", "The basics is all you need.", "Physics is hard.", "The means is not clear.", "The odds are good.", "This is the results page.",
+        "The class is full.", "The process is slow.", "His success is clear.", "The address is wrong.", "Less than ten people came.", "I have less money.", "More or less people came.",
+        "Use less water.", "No less people than last year.", "Less sales-driven teams win.", "It costs less.", "The less people know, the better.", "Less hours in the day.", "We have less time.",
+        "I care less and less.", "Everyone is invited.", "Does everyone have a pen?", "Let everyone have a turn.", "Everyone have a great weekend!", "Everyone, are you ready?",
+        "Did everyone get one?", "Everyone stand up!", "There waiting for us was a car.", "There coming down the road was a truck.", "There having been no objection, we left.",
+        "There lying in the grass was a snake.", "I drift here and there trying to forget.", "Thank you for your hospitality and your welcome.", "We pay less sales tax now.",
+        "I can't feed myself, still less pets.", "Farther, a light shone.", "It's to me that you should speak.", "He seems to like it.", "It's getting to be late.",
+        "She looks to big brands for funding.", "The deadline was moved to late March.", "It doesn't amount to much.", "It went from good to bad and then worse.", "Life is to short for that.",
+        "Did you get to bed early?", "Is your A/B test running?", "Your not-for-profit status is fine.", "I appreciate your welcome.", "It's like you're family.", "Don't forget you're human.",
+        "Keep your cool.", "I get you're upset.", "I get you're tired.", "When you're done, call.", "We discussed it as we walked farther on.", "Talk farther away from the mic.",
+        "The company lowered its too high prices.", "There is 365 days in a year.", "There's 24/7 support.", "There is 3D printing.", "The status is fine.", "The crisis is over.",
+        "The campus is big.", "The congress is in session.", "I want everyone to have one.", "Everyone has their own opinion.",
+    ];
+
+    /// Every find of `kind` is underlined with its fix in red; no sentence of RULE_CLEAN gets one.
+    fn rule_works(kind: &str) {
+        let mut e = Engine::new();
+        let finds: Vec<_> = RULE_FINDS.iter().filter(|f| f.0 == kind).collect();
+        assert!(!finds.is_empty(), "{kind} has no cases");
+        for (_, text, original, fix) in finds {
+            let alerts = e.check(text);
+            let a = alerts.iter().find(|a| a.original == *original).unwrap_or_else(|| panic!("{kind}: {text} gave {:?}", alerts.iter().map(|a| (&a.original, &a.suggestions)).collect::<Vec<_>>()));
+            assert_eq!(a.suggestions.first().map(|s| s.as_str()), Some(*fix), "{text}");
+            assert_eq!(a.category, Category::Correctness, "{text}");
+            assert_eq!(crate::textmap::slice_utf16(text, a.u16_start, a.u16_end), a.original, "{text}");
+            assert!(!a.message.contains('`') && !a.message.is_empty(), "{text}: {}", a.message);
+        }
+        for text in RULE_CLEAN {
+            let wrong: Vec<(String, String)> = e.check(text).into_iter().filter(|a| a.kind == kind).map(|a| (a.original, a.suggestions.join("|"))).collect();
+            assert!(wrong.is_empty(), "{kind} on a correct sentence: {text} {wrong:?}");
+        }
+    }
+
+    #[test]
+    fn rule_there_are() {
+        rule_works("ThereAre");
+    }
+    #[test]
+    fn rule_there_theyre() {
+        rule_works("ThereTheyre");
+    }
+    #[test]
+    fn rule_your_youre() {
+        rule_works("YourYoure");
+    }
+    #[test]
+    fn rule_youre_your() {
+        rule_works("YoureYour");
+    }
+    #[test]
+    fn rule_farther_further() {
+        rule_works("FurtherFarther");
+    }
+    #[test]
+    fn rule_its_too() {
+        rule_works("ItsToo");
+    }
+    #[test]
+    fn rule_to_too() {
+        rule_works("ToToo");
+    }
+    #[test]
+    fn rule_me_and_him() {
+        rule_works("SubjectPronoun");
+        // Casual writing keeps its "me and him".
+        assert!(check("me and him goes to class.").iter().all(|a| a.kind != "SubjectPronoun"));
+    }
+    #[test]
+    fn rule_thanks_you() {
+        rule_works("ThankYou");
+    }
+    #[test]
+    fn rule_seen_saw() {
+        rule_works("SeenSaw");
+    }
+    #[test]
+    fn rule_between_you_and_me() {
+        rule_works("BetweenYouAndMe");
+    }
+    #[test]
+    fn rule_plural_is() {
+        rule_works("PluralVerb");
+    }
+    #[test]
+    fn rule_less_fewer() {
+        rule_works("FewerLess");
+    }
+    #[test]
+    fn rule_everyone_is() {
+        rule_works("EveryoneIs");
+    }
+
+    #[test]
+    fn every_rule_kind_has_cases_and_quotes_are_left_alone() {
+        for k in crate::rules::KINDS {
+            assert!(RULE_FINDS.iter().any(|f| f.0 == *k), "{k}");
+        }
+        assert!(check("She said, \"Your welcome to join us,\" and left.").iter().all(|a| !crate::rules::KINDS.contains(&a.kind.as_str())));
+    }
+
+    #[test]
+    fn rules_add_nothing_to_the_repo_corpora() {
+        let mut e = Engine::new();
+        for raw in [include_str!("../../tests/tuning/corpus.json"), include_str!("../../tests/tuning/everyday.json"), include_str!("../../tests/e2e/fixtures/spotcheck_corpus.json")] {
+            let docs: Vec<serde_json::Value> = serde_json::from_str(raw).expect("corpus json");
+            assert!(!docs.is_empty());
+            for d in &docs {
+                let text = d["text"].as_str().expect("text");
+                let new: Vec<(String, String)> = e.check(text).into_iter().filter(|a| crate::rules::KINDS.contains(&a.kind.as_str())).map(|a| (a.original, a.suggestions.join("|"))).collect();
+                assert!(new.is_empty(), "{}: {new:?}", d["name"]);
+            }
+        }
+    }
+
+    #[test]
+    fn choices_that_make_the_sentence_wrong_or_rude_are_dropped() {
+        // Blind test #19: "dick's" and "discus's" for "dicuss"; "There's" for "Their" before "is".
+        let a = check("I want to dicuss it.").into_iter().find(|a| a.original == "dicuss").expect("dicuss");
+        assert_eq!(a.suggestions[0], "discuss");
+        assert!(a.suggestions.iter().all(|s| !s.contains('\'') && !s.contains("dick")), "{:?}", a.suggestions);
+        let a = check(BLIND_TEXT).into_iter().find(|a| a.original == "dicuss").expect("dicuss in the blind text");
+        assert!(a.suggestions.iter().all(|s| !s.contains('\'')), "{:?}", a.suggestions);
+        let a = check("Their is a problem with the plan.").into_iter().find(|a| a.original == "Their").expect("Their");
+        assert_eq!(a.suggestions[0], "There");
+        assert!(a.suggestions.iter().all(|s| !s.ends_with("'s") && !s.ends_with(' ')), "{:?}", a.suggestions);
+        // "It's been" and "It's had" are right, so "It's" stays there.
+        let a = check("Its been a long week.").into_iter().find(|a| a.original == "Its").expect("Its");
+        assert_eq!(a.suggestions[0], "It's");
+    }
+
+    #[test]
+    fn card_messages_are_plain_and_too_for_to_is_a_mistake() {
+        // Blind test #17: no backticks or grammar terms on the card; "need too fix" is red.
+        let alerts = check(BLIND_TEXT);
+        for a in &alerts {
+            assert!(!a.message.contains('`'), "{}", a.message);
+        }
+        let too = alerts.iter().find(|a| a.original == "too").expect("too");
+        assert_eq!((too.category, too.title.as_str(), too.message.as_str()), (Category::Correctness, "Use the right word", "Use “to” here, not “too”."));
+        let a = check("Their house is big. I could of done it better.");
+        let modal = a.iter().find(|a| a.original == "could of").expect("could of");
+        assert_eq!((modal.category, modal.message.as_str()), (Category::Correctness, "Use “could have” here, not “could of”."));
+        assert_eq!(plain_quotes("Use the infinitive marker `to` here."), "Use the infinitive marker “to” here.");
+        for text in ["The dog wagged it's tail.", "This is better then the old one.", "We have alot of work today.", "I need an car."] {
+            for a in check(text) {
+                assert!(!a.message.contains('`'), "{text}: {}", a.message);
+            }
+        }
+    }
+
+    #[test]
+    fn a_doubled_letter_slip_gets_the_right_word_first() {
+        // Seen live: "mispelled" -> "mi spelled" and "mispeled" -> "misled" came first.
+        for (text, typo, want) in [
+            ("Plain input with a mispelled word.", "mispelled", "misspelled"),
+            ("A box with a mispeled word.", "mispeled", "misspelled"),
+            ("I am writting a letter.", "writting", "writing"),
+            ("Send it to my adress please.", "adress", "address"),
+            ("We will begin tommorow at noon.", "tommorow", "tomorrow"),
+        ] {
+            let got = pairs(text);
+            assert!(got.contains(&(typo.to_string(), want.to_string())), "{text}: {got:?}");
+            let a = check(text).into_iter().find(|a| a.original == typo).expect("typo");
+            assert_eq!(a.message, "This word looks misspelled.", "{text}");
+        }
+        // A real missing space stays a missing space; short words keep Harper's order.
+        assert!(pairs("I will say thankyou to them.").contains(&("thankyou".into(), "thank you".into())), "{:?}", pairs("I will say thankyou to them."));
+        assert!(pairs("There was noone there.").contains(&("noone".into(), "no one".into())), "{:?}", pairs("There was noone there."));
     }
 
     #[test]

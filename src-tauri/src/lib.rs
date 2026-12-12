@@ -18,6 +18,7 @@ pub mod overlay;
 pub mod platform;
 pub mod publik;
 pub mod publik_gate;
+pub mod rules;
 pub mod score;
 pub mod settings;
 pub mod textmap;
