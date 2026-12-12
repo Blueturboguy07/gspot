@@ -45,7 +45,7 @@ export interface PublikStatus {
   state: "not_set_up" | "disconnected" | "needs_credit" | "unreachable" | "ready";
   claim_state: string; balance_micros: number | null; balance_line: string; last_charge_label: string | null; week_label: string | null;
   model: string; model_served: string | null; justification: string; disclosure: { cost: string; data: string; terms_url: string };
-  cta: { label: string; url: string; claimed: boolean }; later_label: string; first_run_owed: boolean; dashboard_url: string; notice: PublikNotice | null;
+  cta: { label: string; url: string; claimed: boolean }; later_label: string; first_run_owed: boolean; dashboard_url: string; notice: PublikNotice | null; account_handle?: string | null;
 }
 export interface KeyProbe { provider: ProviderId; base_url: string; model: string; models: number; reply: string }
 export interface SpotResult { busy?: boolean; stale?: boolean; sentences: number; checked: number; from_cache: number; batches: number; skipped: number; rejected: number; suggestions: number; ms: number }

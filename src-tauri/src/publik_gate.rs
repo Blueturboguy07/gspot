@@ -129,6 +129,17 @@ impl GateUi for Window {
         }
         #[cfg(not(any(target_os = "macos", windows)))]
         let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+        // Move the small window to the lower right, so it does not cover the page it opened (row 25).
+        let app = self.app.clone();
+        let _ = self.app.run_on_main_thread(move || {
+            let Some(w) = app.get_webview_window(LABEL) else { return };
+            if let (Ok(Some(m)), Ok(z)) = (w.current_monitor(), w.outer_size()) {
+                let (p, s) = (m.position(), m.size());
+                let x = (p.x + s.width as i32 - z.width as i32 - 24).max(p.x);
+                let y = (p.y + s.height as i32 - z.height as i32 - 80).max(p.y);
+                let _ = w.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(x, y)));
+            }
+        });
     }
 }
 

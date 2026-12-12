@@ -744,6 +744,8 @@ pub fn status(settings: &crate::settings::Settings) -> Value {
         "justification": WHY_IT_COSTS,
         "disclosure": {"cost": DISCLOSURE_COST, "data": DISCLOSURE_DATA, "terms_url": TERMS_URL},
         "cta": {"label": if claimed { CTA_ADD_PLAN } else { CTA_SIGN_IN }, "url": cta_url, "claimed": claimed},
+        // Which account this computer is linked to (row 34): the handle, when the account has one.
+        "account_handle": w.as_ref().and_then(|w| w["account"]["handle"].as_str().map(String::from)).filter(|h| claimed && !h.trim().is_empty()),
         "later_label": CTA_LATER,
         "first_run_owed": settings.publik.first_run_owed && cred.is_some(),
         "dashboard_url": DASHBOARD_URL,

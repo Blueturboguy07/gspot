@@ -60,7 +60,7 @@ export function AiSetup({ ctx, mode, onDone }: { ctx: Ctx; mode: "onboarding" | 
       {/* publik API */}
       <button className={"choice" + (choice === "publik" ? " selected" : "")} onClick={() => { if (publik.has_key && choice !== "publik") turnOnPublik(); else setOpen(open === "publik" ? null : "publik"); }}>
         <div className="choice__title"><I.Sparkle style={{ width: 20, height: 20, color: "#2cc9b6" }} />publik API<span className="choice__badge">Recommended · no setup</span></div>
-        <div className="choice__desc">Already set up. No account and no key to paste. Priced per use from your publik balance, with every charge on your dashboard.</div>
+        <div className="choice__desc">Uses your publik account. No key to paste. Priced per use from your publik plan or balance, with every charge on your dashboard.</div>
         {publik.has_key && <div className="choice__status">{choice === "publik" ? "On" : "Set up"}{publikState ? ` · ${publikState}` : ""} · {publik.balance_line}{publik.week_label ? ` · ${publik.week_label}` : ""}</div>}
         {!publik.can_provision && !publik.has_key && <div className="choice__status" style={{ color: "#ffbf47" }}>Not available in this build.</div>}
       </button>
@@ -101,7 +101,11 @@ export function AiSetup({ ctx, mode, onDone }: { ctx: Ctx; mode: "onboarding" | 
 
       {mode === "onboarding" && (
         <div className="row-actions" style={{ justifyContent: "center", marginTop: 18 }}>
-          <button className="btn btn--ghost" onClick={() => onDone?.()}>Skip for now · spelling and grammar work without AI</button>
+          {/* AI already on: a plain way forward, not "Skip" (row 26). The publik card's own
+              first-run buttons end this screen while that card shows. */}
+          {choice && !(choice === "publik" && publik.first_run_owed)
+            ? <button className="btn btn--primary" onClick={() => onDone?.()}>Continue</button>
+            : choice ? null : <button className="btn btn--ghost" onClick={() => onDone?.()}>Skip for now · spelling and grammar work without AI</button>}
         </div>
       )}
 
@@ -153,14 +157,15 @@ export function PublikCard({ ctx, onDone }: { ctx: Ctx; onDone?: () => void }) {
         </>
       ) : (
         <>
+          {p.cta.claimed && <div style={{ fontSize: 13, color: "var(--text-subdued)", marginBottom: 6 }}>Signed in to publik{p.account_handle ? ` as @${p.account_handle.replace(/^@/, "")}` : ""}.</div>}
           <div style={{ fontSize: 14, color: "#9ee8d8" }}>{p.balance_line}{p.last_charge_label ? ` · ${p.last_charge_label}` : ""}</div>
           <p style={{ color: "var(--text-subdued)", fontSize: 13, lineHeight: 1.5, margin: "8px 0 0" }}>{p.justification}</p>
           <div className="row-actions">
             <button className="btn btn--primary" onClick={() => ipc.openUrl(p.cta.url)}>{p.cta.label}</button>
             <button className="btn btn--ghost" onClick={() => ipc.openUrl(p.dashboard_url)}>Dashboard</button>
             {confirm ? (
-              <button className="btn btn--ghost" style={{ color: "#ff9a95" }} onClick={() => act(async () => { await ipc.publikForget(); setConfirm(false); })}>Really forget this computer's key</button>
-            ) : <button className="btn btn--ghost" onClick={() => setConfirm(true)}>Turn off</button>}
+              <button className="btn btn--ghost" style={{ color: "#ff9a95" }} onClick={() => act(async () => { await ipc.publikForget(); setConfirm(false); })}>Sign out of publik on this computer</button>
+            ) : <button className="btn btn--ghost" onClick={() => setConfirm(true)}>Sign out</button>}
           </div>
         </>
       )}
