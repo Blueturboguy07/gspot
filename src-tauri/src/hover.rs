@@ -218,15 +218,18 @@ pub fn spawn(app: AppHandle, shared: Shared) {
 }
 
 fn tick(app: &AppHandle, shared: &Shared, hover: &mut Hover, presses: &mut u64, placed: &mut Option<String>, now: Duration) -> bool {
-    let (zones, text, card, size, close) = {
+    let (zones, text, card, size, close, keep_open) = {
         let mut st = shared.lock().unwrap();
         let g = &st.geometry;
         let zones: Vec<Zone> = g.rects.iter().map(|r| Zone { id: r.id.clone(), rect: Rect { x: g.origin_x + r.x, y: g.origin_y + r.y, w: r.w, h: r.h }, sentence: r.sentence }).collect();
-        (zones, st.last_text_hash, st.card.rect, st.card.size.clone(), std::mem::take(&mut st.card.close))
+        (zones, st.last_text_hash, st.card.rect, st.card.size.clone(), std::mem::take(&mut st.card.close), st.settings.keep_panel_open)
     };
     let total = crate::platform::mouse_presses();
     let pressed = total != *presses;
     *presses = total;
+    if pressed {
+        crate::overlay::fold_on_press(app, keep_open);
+    }
     if zones.is_empty() && hover.open().is_none() && placed.is_none() {
         return false;
     }

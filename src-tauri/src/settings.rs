@@ -98,6 +98,8 @@ pub struct Settings {
     pub onboarded: bool,
     /// Run the sentence spot check by itself when typing pauses.
     pub auto_spot_check: bool,
+    /// Keep the panel open when the person clicks in another app (blind test row 12: it folds by default).
+    pub keep_panel_open: bool,
     pub publik: PublikSettings,
     /// Apps GSpot stays out of (added from the Review view's "Skip this app").
     pub skip_apps: Vec<SkipApp>,
@@ -120,6 +122,7 @@ impl Default for Settings {
             show_underlines: true,
             onboarded: false,
             auto_spot_check: true,
+            keep_panel_open: false,
             publik: PublikSettings::default(),
             skip_apps: vec![],
         }
@@ -258,6 +261,7 @@ mod tests {
         assert_eq!(s.dock_side, "right");
         assert!(s.dismissed.contains(&7));
         assert!(s.auto_spot_check, "new field takes its default");
+        assert!(!s.keep_panel_open, "the panel folds unless the person asks it to stay");
         assert_eq!(s.publik.disclosure_version, 0);
         let p: Provider = serde_json::from_str("\"publik\"").unwrap();
         assert_eq!(p, Provider::Publik);

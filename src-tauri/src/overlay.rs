@@ -91,6 +91,49 @@ pub fn screen_at(app: &AppHandle, x: f64, y: f64) -> crate::geom::Rect {
         })
 }
 
+/// When the panel last came out from the edge, so the click that opened it does not fold it.
+static OPENED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// The panel needs this long to slide out; a press seen before then is the one that opened it.
+const OPEN_GRACE: Duration = Duration::from_millis(900);
+/// Room around the panel for its resize edge.
+const EDGE_ROOM: f64 = 10.0;
+
+/// Blind test row 12: the open panel covered the left part of other windows. A press in
+/// another app folds it to the edge tab, unless the person keeps it open in Settings.
+pub fn folds(pressed: bool, tucked: bool, keep_open: bool, since_open: Duration, on_ours: bool) -> bool {
+    pressed && !tucked && !keep_open && since_open >= OPEN_GRACE && !on_ours
+}
+
+/// Is one of GSpot's own windows (panel, edge tab, G button, card, sign-in) at this point?
+/// The underline layer takes no clicks, so it does not count.
+pub fn ours_at(app: &AppHandle, x: f64, y: f64) -> bool {
+    app.webview_windows().iter().any(|(label, w)| {
+        if label == "underlines" || !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false) {
+            return false;
+        }
+        let s = w.scale_factor().unwrap_or(1.0);
+        let room = if label == "panel" { EDGE_ROOM } else { 0.0 };
+        match (logical_pos(w), w.outer_size()) {
+            (Some((px, py)), Ok(z)) => crate::geom::Rect { x: px - room, y: py - room, w: z.width as f64 / s + 2.0 * room, h: z.height as f64 / s + 2.0 * room }.contains(x, y),
+            _ => false,
+        }
+    })
+}
+
+/// Called by the hover loop when a mouse button went down: fold the panel if the press was
+/// in another app.
+pub fn fold_on_press(app: &AppHandle, keep_open: bool) {
+    if is_tucked() || keep_open {
+        return;
+    }
+    let since = OPENED.lock().unwrap().map(|t| t.elapsed()).unwrap_or(Duration::MAX);
+    let Some((x, y)) = crate::platform::mouse_location() else { return };
+    if folds(true, false, false, since, ours_at(app, x, y)) {
+        let side = app.state::<crate::host::Shared>().lock().map(|s| s.settings.dock_side.clone()).unwrap_or_else(|_| "left".into());
+        set_tucked(app, &side, true, true, false);
+    }
+}
+
 /// Is our own panel on screen at this point?
 pub fn panel_at(app: &AppHandle, x: f64, y: f64) -> bool {
     let Some(w) = app.get_webview_window("panel").filter(|w| w.is_visible().unwrap_or(false)) else { return false };
@@ -156,6 +199,9 @@ fn slide(w: &tauri::WebviewWindow, from: f64, to: f64, y: f64, gen: u64) -> bool
 pub fn set_tucked(app: &AppHandle, side: &str, tucked: bool, animate: bool, focus: bool) {
     let gen = ANIM_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     TUCKED.store(tucked, Ordering::SeqCst);
+    if !tucked {
+        *OPENED.lock().unwrap() = Some(std::time::Instant::now());
+    }
     let app = app.clone();
     let side = side.to_string();
     std::thread::spawn(move || {
@@ -337,4 +383,30 @@ pub fn create_windows(app: &AppHandle, side: &str) -> tauri::Result<()> {
         .visible(false)
         .build()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LATER: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn a_press_in_another_app_folds_the_open_panel() {
+        assert!(folds(true, false, false, LATER, false));
+    }
+
+    #[test]
+    fn the_panel_stays_open_for_presses_on_gspot_or_when_the_person_keeps_it_open() {
+        assert!(!folds(true, false, false, LATER, true), "a press on the panel, card, tab or G button");
+        assert!(!folds(true, false, true, LATER, false), "Settings: keep the panel open");
+        assert!(!folds(false, false, false, LATER, false), "no press: Accept may bring the other app to the front");
+        assert!(!folds(true, true, false, LATER, false), "already folded");
+    }
+
+    #[test]
+    fn the_click_that_opened_the_panel_does_not_fold_it() {
+        assert!(!folds(true, false, false, Duration::from_millis(200), false));
+        assert!(folds(true, false, false, OPEN_GRACE, false));
+    }
 }

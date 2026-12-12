@@ -47,7 +47,7 @@ const SETTINGS: Settings = {
   llm: { provider: "publik", base_url: "https://publikhq.com/api/v1", api_key: "", model: "publik-balanced" },
   dock_side: "left", rail_side: "right", user_name: "Mann Bellani", search: { brave_key: "" },
   custom_voices: [], custom_audiences: [], dismissed: [], target_language: "Spanish", citation_style: "MLA",
-  show_gbutton: true, show_underlines: true, onboarded: true, auto_spot_check: true, publik: { disclosure_version: 1, first_run_owed: false }, skip_apps: [],
+  show_gbutton: true, show_underlines: true, onboarded: true, auto_spot_check: true, keep_panel_open: false, publik: { disclosure_version: 1, first_run_owed: false }, skip_apps: [],
 };
 
 const PUBLIK: PublikStatus = {

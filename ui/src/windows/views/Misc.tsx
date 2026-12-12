@@ -35,6 +35,7 @@ export function SettingsView({ ctx }: { ctx: Ctx }) {
         <label className="kv"><span>Spot-check sentences when I stop typing</span><input type="checkbox" checked={s.auto_spot_check} onChange={(e) => save({ ...s, auto_spot_check: e.target.checked })} /></label>
         <label className="kv"><span>Show the G button next to text fields</span><input type="checkbox" checked={s.show_gbutton} onChange={(e) => save({ ...s, show_gbutton: e.target.checked })} /></label>
         <label className="kv"><span>Draw underlines in the app</span><input type="checkbox" checked={s.show_underlines} onChange={(e) => save({ ...s, show_underlines: e.target.checked })} /></label>
+        <label className="kv"><span>Keep this panel open when I click in another app</span><input type="checkbox" checked={s.keep_panel_open} onChange={(e) => save({ ...s, keep_panel_open: e.target.checked })} /></label>
         <div className="row-actions"><button className="btn btn--outline" onClick={() => save({ ...s, dismissed: [] })}>Restore dismissed suggestions ({s.dismissed.length})</button></div>
         <div className="section-label">Skipped apps</div>
         <p style={{ color: "var(--text-subdued)", fontSize: 13, margin: "2px 0 8px" }}>GSpot stays out of terminals. Add other apps with "Skip this app" in the Review view.</p>

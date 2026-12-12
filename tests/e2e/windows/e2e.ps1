@@ -487,6 +487,29 @@ try {
   [void](Probe "/panel" @{ tucked = $true })
   $t = Wait-Until { $s = State; if ($s.panel.tucked -and $s.panel.tab_visible -and -not $s.panel.visible) { return $s } } 5
   if ($t) { Pass "panel tucks back behind the edge tab" "" } else { Fail "panel tucks" ((State).panel | ConvertTo-Json -Compress) }
+
+  # Blind test r2, row 12: a click in another app folds the open panel to the edge tab.
+  # A click on the panel keeps it open, and so does "Keep this panel open" in Settings.
+  [void](Probe "/panel" @{ tucked = $false; view = "review" })
+  Start-Sleep -Milliseconds 1500
+  Click-At 232 70
+  Start-Sleep -Milliseconds 1000
+  $s = State
+  if ($s.panel.visible -and -not $s.panel.tucked) { Pass "a click on the panel keeps it open" "" } else { Fail "a click on the panel keeps it open" ($s.panel | ConvertTo-Json -Compress) }
+  Click-At 1100 450
+  $f = Wait-Until { $s = State; if ($s.panel.tucked -and $s.panel.tab_visible -and -not $s.panel.visible) { return $s } } 5
+  if ($f) { Pass "a click in Notepad folds the open panel to the edge tab" "" } else { Fail "a click in Notepad folds the open panel" ((State).panel | ConvertTo-Json -Compress) }
+  Shot "05b-panel-folded-after-click"
+  [void](Probe "/settings" @{ keep_panel_open = $true })
+  [void](Probe "/panel" @{ tucked = $false; view = "review" })
+  Start-Sleep -Milliseconds 1500
+  Click-At 1100 450
+  Start-Sleep -Milliseconds 1200
+  $s = State
+  if ($s.panel.visible -and -not $s.panel.tucked) { Pass "with 'Keep this panel open' a click in Notepad leaves the panel open" "" } else { Fail "keep the panel open" ($s.panel | ConvertTo-Json -Compress) }
+  [void](Probe "/settings" @{ keep_panel_open = $false })
+  [void](Probe "/panel" @{ tucked = $true })
+  [void](Wait-Until { $s = State; if ($s.panel.tucked -and -not $s.panel.visible) { return $s } } 5)
   Stop-Process -Id $npw.Id -Force -ErrorAction SilentlyContinue
 
   # Blind test r2, row 2: three Accepts in a row on one line. The first makes the line one letter
