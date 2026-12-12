@@ -100,6 +100,9 @@ impl GateUi for Window {
                 .maximizable(false)
                 .center()
                 .focused(true)
+                // The first click works when another window is in front (the Gatekeeper "Open"
+                // question on a first start took the focus, and "Sign in with publik" needed 2 clicks).
+                .accept_first_mouse(true)
                 .build();
             if let Err(e) = built {
                 log::error!("publik gate window: {e}");
