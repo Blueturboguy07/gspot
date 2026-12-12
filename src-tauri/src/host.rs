@@ -159,6 +159,17 @@ impl HostState {
     /// The list the panel shows: Harper + rule alerts, then spot-check
     /// sentences, minus everything dismissed. Word-level alerts come first so
     /// a hover over a word inside a flagged sentence opens the word's card.
+    /// The host loop read `new_text` from the field, and it differs from the text GSpot last saw:
+    /// engine alerts outside the changed stretch follow the text, alerts that touch it go. Before,
+    /// every alert after the change went until the next check, so an Accept sent right after
+    /// another one found no alert ("That suggestion is no longer available.", windows-2025 e2e).
+    pub fn follow_read(&mut self, new_text: &str) {
+        let Some(seen) = self.doc.as_ref().map(|d| d.text.clone()) else { return };
+        if let Some((s, e, r)) = changed_stretch(&seen, new_text) {
+            shift_alerts(&mut self.all_alerts, s, e, &r, &seen, None);
+        }
+    }
+
     pub fn visible_alerts(&self) -> Vec<Alert> {
         crate::features::spotcheck::merge_visible(&self.all_alerts, &self.spot_alerts, |h| self.settings.dismissed.contains(&h))
     }
@@ -177,9 +188,18 @@ impl HostState {
     /// (an alert inside the edited range goes), the accepted one goes from every list, and the
     /// engine checks the new text at the next tick. Without this, the next Accept used the old
     /// positions and put its fix one letter off (blind test r2, rows 2, 8 and 20).
+    ///
+    /// The host loop can read the field between the edit and this call, and then it has moved the
+    /// alerts already (`follow_read`): the alerts follow the change from the text GSpot last saw.
     pub fn after_edit(&mut self, start: usize, end: usize, replacement: &str, old_text: &str, new_text: &str, accepted: Option<&str>) {
-        shift_alerts(&mut self.all_alerts, start, end, replacement, old_text, accepted);
-        shift_alerts(&mut self.spot_alerts, start, end, replacement, old_text, accepted);
+        let seen = self.doc.as_ref().filter(|d| !d.truncated).map(|d| d.text.clone()).unwrap_or_else(|| old_text.to_string());
+        let (s, e, r) = if seen == old_text {
+            (start, end, replacement.to_string())
+        } else {
+            changed_stretch(&seen, new_text).unwrap_or((0, 0, String::new()))
+        };
+        shift_alerts(&mut self.all_alerts, s, e, &r, &seen, accepted);
+        shift_alerts(&mut self.spot_alerts, s, e, &r, &seen, accepted);
         if let Some(d) = self.doc.as_mut() {
             d.text = new_text.to_string();
             d.version += 1;
@@ -188,6 +208,20 @@ impl HostState {
         self.request_lint();
         self.alerts = self.visible_alerts();
     }
+}
+
+/// The UTF-16 units `start..end` of `old` that `new` has other text in place of, and that text.
+/// None when the two are equal.
+pub fn changed_stretch(old: &str, new: &str) -> Option<(usize, usize, String)> {
+    if old == new {
+        return None;
+    }
+    let a: Vec<u16> = old.encode_utf16().collect();
+    let b: Vec<u16> = new.encode_utf16().collect();
+    let p = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let room = a.len().min(b.len()) - p;
+    let q = a.iter().rev().zip(b.iter().rev()).take(room).take_while(|(x, y)| x == y).count();
+    Some((p, a.len() - q, String::from_utf16_lossy(&b[p..b.len() - q])))
 }
 
 /// Move the alerts of `list` after a replacement of UTF-16 units `start..end` of `old_text`:
@@ -398,6 +432,7 @@ fn tick(app: &AppHandle, shared: &Shared, watcher: &platform::Watcher, engine: &
                 truncated,
             };
             if changed {
+                st.follow_read(&text);
                 st.last_text_hash = h;
                 st.lint_pending_since = Some(Instant::now());
                 st.lint_dirty = true;
@@ -661,6 +696,57 @@ mod tests {
         }
         assert_eq!(text, "I discuss it. There car is to fast.");
         assert!(list.is_empty());
+    }
+
+    #[test]
+    fn the_stretch_that_changed_is_found() {
+        assert_eq!(changed_stretch("I dicuss it.", "I discuss it."), Some((4, 4, "s".into())));
+        assert_eq!(changed_stretch("Their is", "There are"), Some((3, 8, "re are".into())));
+        assert_eq!(changed_stretch("aaa", "aaaa"), Some((3, 3, "a".into())));
+        assert_eq!(changed_stretch("same", "same"), None);
+    }
+
+    fn doc_with(text: &str) -> HostDoc {
+        HostDoc {
+            id: "d".into(),
+            app_name: "Notepad".into(),
+            bundle_id: "notepad.exe".into(),
+            pid: 1,
+            role: "AXTextArea".into(),
+            text: text.into(),
+            sel_start: 0,
+            sel_end: 0,
+            selected_text: String::new(),
+            frame: Rect::default(),
+            visible: Rect::default(),
+            version: 1,
+            active: true,
+            truncated: false,
+        }
+    }
+
+    /// windows-2025 e2e (CI run 48971477189): three Accepts sent at once. The host loop read the
+    /// field after the first Accept and before its after_edit; it dropped the alerts after the
+    /// change, so the second and third Accept said "That suggestion is no longer available."
+    #[test]
+    fn an_accept_right_after_another_finds_its_alert_when_the_loop_read_the_field_first() {
+        let text = "I dicuss it. Their car is too fast.";
+        let mut st = HostState::default();
+        st.doc = Some(doc_with(text));
+        st.all_alerts = vec![alert("a1", text, "dicuss", "discuss"), alert("a2", text, "Their", "There"), alert("a3", text, "too", "to")];
+        let a1 = st.all_alerts[0].clone();
+        let new = crate::textmap::splice_utf16(text, a1.u16_start, a1.u16_end - a1.u16_start, "discuss");
+        // The loop reads the field first (tick), then the Accept updates the model (after_edit).
+        st.follow_read(&new);
+        st.all_alerts.retain(|a| crate::textmap::slice_utf16(&new, a.u16_start, a.u16_end) == a.original);
+        st.doc.as_mut().unwrap().text = new.clone();
+        st.after_edit(a1.u16_start, a1.u16_end, "discuss", text, &new, Some("a1"));
+        st.alerts = st.visible_alerts();
+        let a2 = find_alert(&st.alerts, "a2").expect("the second Accept finds its alert");
+        assert_eq!(crate::textmap::slice_utf16(&new, a2.u16_start, a2.u16_end), "Their", "not moved twice");
+        let a3 = find_alert(&st.alerts, "a3").expect("the third Accept finds its alert");
+        assert_eq!(crate::textmap::slice_utf16(&new, a3.u16_start, a3.u16_end), "too");
+        assert!(find_alert(&st.alerts, "a1").is_none(), "the accepted alert is gone");
     }
 
     #[test]
