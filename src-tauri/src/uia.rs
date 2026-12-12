@@ -23,7 +23,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::sleep;
 use std::time::Duration;
 use windows::core::{Interface, BSTR, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::Graphics::Gdi::{ClientToScreen, CombineRgn, CreateRectRgn, DeleteObject, MonitorFromPoint, SetWindowRgn, MONITOR_DEFAULTTONEAREST, RGN_OR};
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, SAFEARRAY};
@@ -36,7 +37,9 @@ use windows::Win32::UI::Accessibility::{
 use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_SETSEL};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_RBUTTON, VK_V};
-use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetWindowRect, GetWindowThreadProcessId, GUITHREADINFO, SendMessageTimeoutW, SetCursorPos, SetForegroundWindow, GA_ROOT, SMTO_ABORTIFHUNG};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, DispatchMessageW, GetAncestor, GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetWindowRect, GetWindowThreadProcessId, SendMessageTimeoutW, SetCursorPos, SetForegroundWindow, SetWindowsHookExW, TranslateMessage, GA_ROOT, GUITHREADINFO, MSG, SMTO_ABORTIFHUNG, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_RBUTTONDOWN,
+};
 
 /// Text-unit conventions a provider may use for `TextUnit_Character`; found
 /// per element by probing (see `detect_mode`).
@@ -290,12 +293,50 @@ pub fn mouse_down() -> bool {
     unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0 }
 }
 
-/// Button presses seen so far. The low bit says "pressed since the last call", so a tap
-/// shorter than one poll still counts. Only hover.rs calls this.
+/// Button presses that the low-level mouse hook counted.
+static HOOK_PRESSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+unsafe extern "system" fn count_presses(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code >= 0 && matches!(w.0 as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN) {
+        HOOK_PRESSES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    unsafe { CallNextHookEx(None, code, w, l) }
+}
+
+/// A low-level mouse hook on a thread of its own (the hook needs a message loop) counts each
+/// button press. It only counts: it reads no position and blocks nothing.
+fn start_press_hook() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = std::thread::Builder::new().name("mouse-presses".into()).spawn(|| unsafe {
+            let module = GetModuleHandleW(PCWSTR::null()).ok().map(|m| HINSTANCE(m.0));
+            match SetWindowsHookExW(WH_MOUSE_LL, Some(count_presses), module, 0) {
+                Ok(_) => {
+                    let mut msg = MSG::default();
+                    loop {
+                        let r = GetMessageW(&mut msg, None, 0, 0).0;
+                        if r == 0 || r == -1 {
+                            break;
+                        }
+                        let _ = TranslateMessage(&msg);
+                        let _ = DispatchMessageW(&msg);
+                    }
+                }
+                Err(e) => log::warn!("mouse hook not set ({e}); presses come from GetAsyncKeyState only"),
+            }
+        });
+    });
+}
+
+/// Button presses seen so far. A low-level mouse hook counts them (blind test row 12: the panel
+/// folds on a click in another app). GetAsyncKeyState's "pressed since the last call" bit stays as
+/// a second source; it missed quick clicks, because other programs read and clear it. Only the
+/// change of the total matters to the callers (hover.rs).
 pub fn mouse_presses() -> u64 {
+    start_press_hook();
     static SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let new = unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) & 1) as u64 + (GetAsyncKeyState(VK_RBUTTON.0 as i32) & 1) as u64 };
-    SEEN.fetch_add(new, std::sync::atomic::Ordering::SeqCst) + new
+    SEEN.fetch_add(new, std::sync::atomic::Ordering::SeqCst) + new + HOOK_PRESSES.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// The Windows harness clicks by itself (tests/e2e/windows/e2e.ps1).
