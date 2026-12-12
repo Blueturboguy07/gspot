@@ -91,6 +91,11 @@ windows_of() { ui "if exists process \"$1\" then count windows of process \"$1\"
 has_window() { [ "$(windows_of "$1")" -gt 0 ] 2>/dev/null; }
 texts_of() { ui "tell process \"$1\" to get value of every static text of window 1"; }
 press() { ui "tell process \"$1\" to click button \"$2\" of window 1" >/dev/null; }
+# macOS can ask "Allow Python to find devices on local networks?" for the stand-in (seen on
+# macos-15-intel while the update question is open). It is not the app's window: answer it, so
+# that window 1 of UserNotificationCenter is the app's question again.
+not_app_question() { local t; t="$(texts_of UserNotificationCenter)"; case "$t" in *"local network"*) press UserNotificationCenter Allow || press UserNotificationCenter "Don’t Allow"; sleep 2; return 0 ;; esac; return 1; }
+answer_not_app_questions() { local n; for n in 1 2 3; do has_window UserNotificationCenter && not_app_question || break; done; }
 log_has() { grep -qF "$2" "$1" 2>/dev/null; }
 lines_after() { tail -n "+$(($2 + 1))" "$1" 2>/dev/null; }
 
@@ -269,6 +274,7 @@ else
   check "[Restart] the updater downloads, verifies and installs $EXPECT by itself" "" wait_for 300 log_has "$LOG" "updates: GSpot $EXPECT is ready"
   check "[Restart] the app on disk is now $EXPECT" "$(plist "$APP" CFBundleShortVersionString)" test "$(plist "$APP" CFBundleShortVersionString)" = "$EXPECT"
   check "[Restart] the question is on screen" "" wait_for 30 has_window UserNotificationCenter
+  answer_not_app_questions
   shot restart-question
   Q="$(texts_of UserNotificationCenter)"
   check "[Restart] it says \"GSpot $EXPECT is installed. Restart GSpot to use it.\"" "$Q" sh -c 'printf "%s" "$1" | grep -q "GSpot $2 is installed"' _ "$Q" "$EXPECT"
@@ -302,6 +308,7 @@ else
   LOG="$OUT/app-2.log"
   check "[Later] the updater installs $EXPECT by itself" "" wait_for 300 log_has "$LOG" "updates: GSpot $EXPECT is ready"
   check "[Later] the question is on screen" "" wait_for 30 has_window UserNotificationCenter
+  answer_not_app_questions
   shot later-question
   LATER_PID="$PID"
   if press UserNotificationCenter Later; then
@@ -371,16 +378,14 @@ sleep 20
 shot menu-signed-in
 MENU_PROC="(first process whose unix id is $PID)"
 ui "get name of every menu item of menu 1 of menu bar item 1 of menu bar 2 of $MENU_PROC" > "$OUT/tray-menu-items.txt" 2>&1
-# macOS can ask "Allow Python to find devices on local networks?" for the stand-in: answer it, it is
-# not the app's window.
-not_app_question() { local t; t="$(texts_of UserNotificationCenter)"; case "$t" in *"local network"*) press UserNotificationCenter Allow || press UserNotificationCenter "Don’t Allow"; sleep 2; return 0 ;; esac; return 1; }
-for n in 1 2 3; do has_window UserNotificationCenter && not_app_question || break; done
+# macOS can ask "Allow Python to find devices on local networks?" for the stand-in: answer it.
+answer_not_app_questions
 # The question blocked the stand-in while the app started: open the app again, now signed in.
 quit_app
 printf '{"key":"pk_ci_fake","base_url":"http://127.0.0.1:%s/api/v1","install_id":"00000000-0000-4000-8000-000000000000","claim_url":"https://publikhq.com/claim/CI","choice":"own_key"}' "$PORT" > "$CREDENTIAL"
 launch "$OUT/app-menu.log" menu-again
 sleep 20
-for n in 1 2 3; do has_window UserNotificationCenter && not_app_question || break; done
+answer_not_app_questions
 shot menu-signed-in-again
 MENU_PROC="(first process whose unix id is $PID)"
 ui "get name of every menu item of menu 1 of menu bar item 1 of menu bar 2 of $MENU_PROC" > "$OUT/tray-menu-items.txt" 2>&1
