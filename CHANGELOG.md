@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.7 (2026-12-12)
+
+GSpot reads web pages in Chrome on the Mac, and Accept in Windows Notepad puts each fix in the right place.
+
+- Mac: GSpot reads text boxes on web pages in Chrome, Edge, Brave, Arc and other Chromium browsers, and in Firefox. GSpot does not read the address bar.
+- Mac: one app for Apple silicon and Intel Macs.
+- Windows: after one Accept, the next Accept in the same line changes the correct words. GSpot checks the text again after each change.
+- A fixed mistake does not come back after a Spot check. Old underlines go away after a Replace.
+- GSpot finds more common mistakes: "There is two things", "you're email", "discuss it farther", "its to early", "Your welcome", "I seen", "Thanks you", "between you and I" and more. The first spelling choice for "mispelled" is "misspelled".
+- Suggestion cards use plain words. GSpot does not offer rude words or a wrong "There's" as a choice. "too" and "to" mistakes show under Correctness.
+- When GSpot cannot read the box that you write in, the panel says so. It does not say "Looking good". The AI tools do not send old text from a box that you left.
+- When your publik balance is empty, the tools show a button to add a plan or pack under the message.
+- Settings show the publik account that you signed in with, and a "Sign out" button.
+- Windows: in Notepad the underlines sit under the words. The uninstaller says "GSpot is running. Click OK to close it."
+- The panel opens from the G button after you minimize it. On the Mac, the first click on the panel works.
+
 ## 0.2.6 (2026-12-09)
 
 GSpot works in Google Docs on macOS.
