@@ -617,7 +617,7 @@ describe("an answer on the screen is still there when the panel folds and opens 
     expect(answerBox()).toBe(answerFor("paraphrase", FIRST));
   });
 
-  // PRODUCT FAULT (this test fails): the answer stays on the screen when the person clicks in another
+  // Was a fault, fixed on 2026-12-23: the answer stays on the screen when the person clicks in another
   // box (to paste it there with Copy, for one), and folding and opening then throws it away.
   it("the person clicked into Notepad with the answer on the screen, then folded and opened", async () => {
     await openPanel(googleDoc(FIRST));
@@ -629,7 +629,7 @@ describe("an answer on the screen is still there when the panel folds and opens 
     expect(answerBox()).toBe(answerFor("paraphrase", FIRST));
   });
 
-  // PRODUCT FAULT (this test fails): AI Chat's replies are gone after the panel folds and opens.
+  // Was a fault, fixed on 2026-12-23: AI Chat's replies are gone after the panel folds and opens.
   it("an AI Chat reply is still there", async () => {
     await openPanel(googleDoc(FIRST));
     await open("AI Chat");

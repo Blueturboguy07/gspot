@@ -1040,7 +1040,7 @@ fn formatting_in_the_highlight_is_announced_before_replace() {
     }
 }
 
-// PRODUCT FAULT (this test fails): these are lost by a plain text paste too, and nothing is said.
+// Was a fault, fixed on 2026-12-23: these are lost by a plain text paste too, and nothing is said.
 #[test]
 fn headings_lists_colors_and_raised_text_are_announced_before_replace() {
     let _t = turn();
@@ -1083,7 +1083,7 @@ fn twelve_thousand_characters_can_also_be_replaced() {
     assert_eq!(text_of(0), "New words.");
 }
 
-// PRODUCT FAULT (this test fails): on the Windows clipboard a line break is two characters, and both
+// Was a fault, fixed on 2026-12-23: on the Windows clipboard a line break is two characters, and both
 // are counted, so a highlight of 12,000 characters with paragraphs is refused.
 #[test]
 fn twelve_thousand_characters_with_line_breaks_work() {
