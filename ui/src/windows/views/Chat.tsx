@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { Ctx } from "../Panel";
+import { useHeld, type Ctx } from "../Panel";
 import { ipc, on } from "../../lib/ipc";
 import * as I from "../../components/icons";
 
@@ -26,6 +26,7 @@ export function Chat({ ctx }: { ctx: Ctx }) {
     return () => { un.then((f) => f()); };
   }, []);
 
+  useHeld(messages.length > 0);
   useEffect(() => { bodyRef.current?.scrollTo({ top: 1e9 }); }, [messages]);
 
   const send = async (text: string) => {

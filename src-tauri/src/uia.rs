@@ -963,8 +963,19 @@ fn replace_check(text: &str, html: &str) -> Result<Option<&'static str>, &'stati
         return Err("Replace would change the line breaks here, so highlight words inside one paragraph and start the tool again, or press Copy and paste it yourself.");
     }
     // Docs wraps every copy in a <b> of normal weight, so bold is judged by the weight.
-    let formats = ["<a ", "<b>", "<strong", "<i>", "<em>", "<u>", "font-weight:bold", "font-weight:700", "font-weight:800", "font-weight:900", "font-style:italic", "text-decoration:underline", "text-decoration:line-through"];
-    Ok(formats.iter().any(|f| html.contains(f)).then_some("Replace pastes plain text, so bold, links and other formatting in the highlight will be lost."))
+    let formats = ["<h1", "<h2", "<h3", "<h4", "<h5", "<h6", "<ul", "<ol", "<a ", "<b>", "<strong", "<i>", "<em>", "<u>", "font-weight:bold", "font-weight:700", "font-weight:800", "font-weight:900", "font-style:italic", "text-decoration:underline", "text-decoration:line-through"];
+    let lost = formats.iter().any(|f| html.contains(f)) || html.split("<span").skip(1).any(|span| styled(span.split('>').next().unwrap_or_default()));
+    Ok(lost.then_some("Replace pastes plain text, so bold, links and other formatting in the highlight will be lost."))
+}
+
+/// Does this span color, mark, raise or lower its words? Docs writes all of these for plain words too.
+fn styled(span: &str) -> bool {
+    span.split(['"', '\'', ';']).filter_map(|rule| rule.split_once(':')).any(|(name, value)| match name.trim() {
+        "color" => !["#000000", "#000", "black", "rgb(0, 0, 0)", "rgb(0,0,0)", "inherit", "initial"].contains(&value.trim()),
+        "background-color" => !["transparent", "inherit", "initial"].contains(&value.trim()),
+        "vertical-align" => ["super", "sub"].contains(&value.trim()),
+        _ => false,
+    })
 }
 
 /// Is there a paragraph or a word before or after the table?

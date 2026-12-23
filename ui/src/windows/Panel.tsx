@@ -41,8 +41,13 @@ function initialView(): View {
   return "review";
 }
 
-/** Windows: whether the tool in front has an answer, or one on its way, and for which text box. */
-const held = { on: false, box: "", front: "" };
+/** Windows: whether the view in front has an answer, or one on its way. */
+const held = { on: false };
+
+/** Keeps this view in front when the panel folds and opens again, for as long as `has` is true. */
+export function useHeld(has: boolean) {
+  useEffect(() => { held.on = has; return () => { held.on = false; }; }, [has]);
+}
 
 export function Panel() {
   const [state, setState] = useState<AppState | null>(null);
@@ -62,7 +67,7 @@ export function Panel() {
       on<{ start: number; end: number; text: string }>("host://selection", (sel) => setState((s) => (s && s.doc ? { ...s, doc: { ...s.doc, sel_start: sel.start, sel_end: sel.end, selected_text: sel.text } } : s))),
       // A click in the page folds the panel, and the tab and the G button open it at the review
       // list: on Windows that would lose the answer in front, so the tool stays.
-      on<{ view: View }>("panel://view", (p) => setView((now) => (IS_WINDOWS && p.view === "review" && held.on && held.box === held.front ? now : p.view))),
+      on<{ view: View }>("panel://view", (p) => setView((now) => (IS_WINDOWS && p.view === "review" && held.on ? now : p.view))),
       on<Settings>("settings://changed", (settings) => setState((s) => (s ? { ...s, settings } : s))),
     ];
     const t = window.setInterval(refresh, 4000);
@@ -74,8 +79,6 @@ export function Panel() {
     if (!state?.doc) return;
     ipc.runFeature<Score>("score").then((score) => setState((s) => (s ? { ...s, score } : s))).catch(() => {});
   }, [state?.doc?.version, state?.alerts.length]);
-
-  held.front = state?.doc?.id ?? "";
 
   const toast = useCallback((m: string) => {
     setToastMsg(m);
@@ -274,7 +277,6 @@ export function useFeature<T>(name: string, steps: string[]) {
   const last = useRef(0);
   const run = useCallback(async (args: Record<string, unknown> = {}, madeFor?: MadeFor) => {
     const turn = ++last.current;
-    held.box = held.front;
     setLoading(true); setError(null); setStep(0);
     const t = window.setInterval(() => setStep((s) => Math.min(s + 1, steps.length - 1)), 1400);
     try {
@@ -288,7 +290,6 @@ export function useFeature<T>(name: string, steps: string[]) {
     }
   }, [name, steps.length]);
   const reset = () => { last.current++; setLoading(false); setAnswer(null); setError(null); };
-  const has = loading || answer !== null;
-  useEffect(() => { held.on = has; return () => { held.on = false; }; }, [has]);
+  useHeld(loading || answer !== null);
   return { data: answer?.data ?? null, madeFor: answer?.madeFor, error, loading, step, run, reset };
 }

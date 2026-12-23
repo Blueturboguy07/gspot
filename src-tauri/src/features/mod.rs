@@ -11,12 +11,10 @@ use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 
 fn clip(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        text.to_string()
-    } else {
-        let mut s: String = text.chars().take(max_chars).collect();
-        s.push_str("\n[…]");
-        s
+    // A Windows line break is two characters (\r\n) and counts as one, as in `commands::read_highlighted`.
+    match text.char_indices().filter(|(_, c)| *c != '\r').nth(max_chars) {
+        None => text.to_string(),
+        Some((end, _)) => format!("{}\n[…]", &text[..end]),
     }
 }
 
