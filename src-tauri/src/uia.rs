@@ -811,6 +811,11 @@ fn open_clipboard() -> Option<clipboard_win::Clipboard> {
     })
 }
 
+/// Open the clipboard also when another program keeps it for long (at least 20 seconds).
+fn open_busy_clipboard() -> Option<clipboard_win::Clipboard> {
+    (0..100).find_map(|_| open_clipboard())
+}
+
 /// Keep what is on the clipboard out of the Windows clipboard history and off the person's other
 /// devices: Microsoft documents this one format for both. The clipboard must be open.
 fn keep_out_of_history() {
@@ -832,8 +837,12 @@ enum Saved {
 /// this and leaves them out too). The text, tables and pictures of the same copy have other formats.
 const OBJECT_FORMATS: [&str; 9] = ["DataObject", "Ole Private Data", "Object Descriptor", "ObjectLink", "OwnerLink", "Link Source", "Link Source Descriptor", "Native", "Embed Source"];
 
-/// What was on the clipboard. Dropping it puts it back.
-struct SavedClipboard(Vec<(u32, Saved)>);
+/// What was on the clipboard. `put_back`, or dropping it, puts it back.
+struct SavedClipboard {
+    items: Option<Vec<(u32, Saved)>>,
+    /// The clipboard's change count then.
+    seq: Option<std::num::NonZeroU32>,
+}
 
 impl SavedClipboard {
     /// `None` when the person would lose what they copied.
@@ -871,18 +880,24 @@ impl SavedClipboard {
             saved.push((*f, item));
         }
         let kept = formats.is_empty() || saved.iter().any(|(f, item)| *f != CF_LOCALE && !matches!(item, Saved::Mark));
-        kept.then_some(Self(saved))
+        kept.then(|| Self { items: Some(saved), seq: raw::seq_num() })
     }
-}
 
-impl Drop for SavedClipboard {
-    fn drop(&mut self) {
-        let Some(_open) = open_clipboard() else {
-            log::warn!("the clipboard was not put back: another program holds it");
-            return;
-        };
+    /// `false` when the person lost what they copied.
+    fn put_back(&mut self) -> bool {
+        let Some(items) = self.items.take() else { return true };
+        let open = open_busy_clipboard();
+        if open.is_none() || raw::seq_num() == self.seq {
+            for (_, item) in &items {
+                if let Saved::Picture(h) = item {
+                    let _ = unsafe { DeleteEnhMetaFile(Some(*h)) };
+                }
+            }
+            return open.is_some();
+        }
         let _ = raw::empty();
-        for (f, item) in &self.0 {
+        let mut back = items.is_empty();
+        for (f, item) in &items {
             let put = match item {
                 Saved::Bytes(bytes) => raw::set_without_clear(*f, bytes).map_err(|e| e.to_string()),
                 Saved::Picture(h) => unsafe { SetClipboardData(*f, Some(HANDLE(h.0))) }.map(|_| ()).map_err(|e| {
@@ -892,40 +907,109 @@ impl Drop for SavedClipboard {
                 // Answers "no handle" also when it worked.
                 Saved::Mark => {
                     let _ = unsafe { SetClipboardData(*f, None) };
-                    Ok(())
+                    continue;
                 }
             };
-            if let Err(e) = put {
-                log::warn!("clipboard format {f} was not put back: {e}");
+            match put {
+                Ok(()) => back = true,
+                Err(e) => log::warn!("clipboard format {f} was not put back: {e}"),
             }
         }
         // The history has it from the first time, and a password must stay out of it.
-        if !self.0.is_empty() {
+        if !items.is_empty() {
             keep_out_of_history();
         }
+        back
+    }
+}
+
+impl Drop for SavedClipboard {
+    fn drop(&mut self) {
+        self.put_back();
     }
 }
 
 /// Press Ctrl+C and take the text off the clipboard the moment that the page lets go of it, before
 /// the clipboard history reads it. Empty when nothing is highlighted. A copy that comes after `wait`
 /// stays on the clipboard in the place of what the person had: do not cut the wait short.
+///
+/// Before the browser can write, Windows waits about 5 seconds for the program that the person copied
+/// from last, if that one is busy. The browser has the clipboard open for all that time, so the wait
+/// goes on for as long as somebody has it open.
 fn copy_highlight(wait: Duration) -> String {
     let before = raw::seq_num();
-    let end = Instant::now() + wait;
+    let asked = Instant::now();
+    let (mut end, mut look) = (asked + wait, asked);
     press_ctrl(VK_C);
     let mut text = Vec::new();
-    while Instant::now() < end {
+    loop {
         sleep(Duration::from_millis(1));
-        if raw::seq_num() == before {
+        let now = Instant::now();
+        if raw::seq_num() == before && now < look {
             continue;
         }
-        let Ok(_open) = clipboard_win::Clipboard::new() else { continue };
-        if raw::get_string(&mut text).is_ok() {
+        look = now + Duration::from_millis(50);
+        let Ok(_open) = clipboard_win::Clipboard::new() else {
+            if now > asked + wait + Duration::from_secs(20) {
+                break;
+            }
+            let soon = now + Duration::from_millis(200);
+            if end < soon {
+                end = soon;
+            }
+            continue;
+        };
+        if raw::seq_num() != before && raw::get_string(&mut text).is_ok() {
             let _ = raw::empty();
+            break;
+        }
+        if now >= end {
             break;
         }
     }
     String::from_utf8(text).unwrap_or_default()
+}
+
+/// Copy the highlight and, with `swap`, paste the answer over it (see `highlighted`). Leaves its own text on the clipboard.
+fn copy_and_swap(ready: &dyn Fn() -> bool, swap: Option<(String, String)>) -> Result<Option<String>> {
+    let asked = Instant::now();
+    let wait = Duration::from_millis(2_500);
+    let copied = copy_highlight(wait);
+    // Longer than `wait` was the clipboard, not the page.
+    let took = asked.elapsed().min(wait);
+    let Some((source, answer)) = swap else { return Ok(Some(copied)) };
+    if copied != source {
+        return Err(anyhow!("The highlighted text is not the text that this answer is for. Highlight that text again, then press Replace."));
+    }
+    // The highlight can start or end with line breaks or spaces: keep them.
+    let lead = &source[..source.len() - source.trim_start().len()];
+    let tail = &source[source.trim_end().len()..];
+    {
+        let _open = open_clipboard().ok_or_else(|| anyhow!("Another program is using the clipboard. Try again."))?;
+        raw::set_string(&format!("{lead}{}{tail}", answer.trim())).map_err(|e| anyhow!("GSpot could not use the clipboard: {e}"))?;
+        keep_out_of_history();
+    }
+    sleep(Duration::from_millis(60));
+    if !ready() {
+        return Err(anyhow!("GSpot replaced nothing, because you moved to another text box. Highlight the text again, then press Replace."));
+    }
+    press_ctrl(VK_V);
+    // Give a slow page time to take the text.
+    let settle = Duration::from_millis(800) + took;
+    sleep(settle);
+    // While another program has the clipboard open, the page cannot paste or copy.
+    let free = clipboard_win::Clipboard::new().is_ok() || {
+        let freed = open_busy_clipboard().is_some();
+        sleep(settle);
+        freed
+    };
+    // The page cannot be read back. But a paste ends the highlight, and Ctrl+C then copies
+    // nothing; a document that only shows its text keeps the highlight.
+    match (free && ready()).then(|| copy_highlight(Duration::from_millis(500) + took * 3)) {
+        Some(now) if now.is_empty() => Ok(Some(copied)),
+        Some(now) if now == source => Err(anyhow!("This document did not take the new text. Check that you can edit it, and that it is not in Viewing mode.")),
+        _ => Err(anyhow!("GSpot pasted the new text, but could not see if the document took it. Look at your document.")),
+    }
 }
 
 /// The highlighted text of a Google Docs page, which draws its text, read with Ctrl+C; empty when
@@ -954,39 +1038,21 @@ pub fn highlighted(el: &Element, swap: Option<(String, String)>) -> Result<Optio
             }) {
                 return Err(not_reading());
             }
-            let _saved = SavedClipboard::take().ok_or_else(|| anyhow!("GSpot stopped, because it could not put back what you copied last. Copy a few words of plain text, then try again."))?;
+            let mut saved = SavedClipboard::take().ok_or_else(|| anyhow!("GSpot stopped, because it could not put back what you copied last. Copy a few words of plain text, then try again."))?;
             if !ready() {
                 return Err(not_reading());
             }
-            let asked = Instant::now();
-            let copied = copy_highlight(Duration::from_secs(5));
-            let took = asked.elapsed();
-            let Some((source, answer)) = swap else { return Ok(Some(copied)) };
-            if copied != source {
-                return Err(anyhow!("The highlighted text is not the text that this answer is for. Highlight that text again, then press Replace."));
+            let replaces = swap.is_some();
+            let result = copy_and_swap(&ready, swap);
+            if saved.put_back() {
+                return result;
             }
-            // The highlight can start or end with line breaks or spaces: keep them.
-            let lead = &source[..source.len() - source.trim_start().len()];
-            let tail = &source[source.trim_end().len()..];
-            {
-                let _open = open_clipboard().ok_or_else(|| anyhow!("Another program is using the clipboard. Try again."))?;
-                raw::set_string(&format!("{lead}{}{tail}", answer.trim())).map_err(|e| anyhow!("GSpot could not use the clipboard: {e}"))?;
-                keep_out_of_history();
-            }
-            sleep(Duration::from_millis(60));
-            if !ready() {
-                return Err(anyhow!("GSpot replaced nothing, because you moved to another text box. Highlight the text again, then press Replace."));
-            }
-            press_ctrl(VK_V);
-            // Give a slow page time to take the text.
-            sleep(Duration::from_millis(800) + took);
-            // The page cannot be read back. But a paste ends the highlight, and Ctrl+C then copies
-            // nothing; a document that only shows its text keeps the highlight.
-            match ready().then(|| copy_highlight(Duration::from_millis(500) + took * 3)) {
-                Some(now) if now.is_empty() => Ok(Some(copied)),
-                Some(now) if now == source => Err(anyhow!("This document did not take the new text. Check that you can edit it, and that it is not in Viewing mode.")),
-                _ => Err(anyhow!("GSpot pasted the new text, but could not see if the document took it. Look at your document.")),
-            }
+            let lost = "GSpot could not put back what you copied last. If you still need it, copy it again.";
+            Err(match result {
+                Ok(_) if replaces => anyhow!("The new text is in your document. But {lost}"),
+                Ok(_) => anyhow!("{lost} Then start the tool again."),
+                Err(e) => anyhow!("{e} Also, {lost}"),
+            })
         })?
         .join()
         .map_err(|_| anyhow!("Reading the highlighted text stopped unexpectedly."))?

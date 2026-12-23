@@ -4,6 +4,7 @@ import type { Doc, MadeFor } from "../../lib/types";
 import { Hero, NoDoc, Steps, TitleBar, useFeature, Empty, ErrorNotice } from "../Panel";
 import { ipc } from "../../lib/ipc";
 import { AUDIENCES, PARAPHRASE_STYLES, VOICES, wordDiff } from "../../lib/text";
+import { readsOnlyHighlight } from "../../lib/platform";
 import * as I from "../../components/icons";
 
 function Diff({ a, b }: { a: string; b: string }) {
@@ -52,7 +53,7 @@ export function Paraphraser({ ctx }: { ctx: Ctx }) {
       <TitleBar title="" onReload={() => style && f.run({ style }, words)} />
       <div className="panel__scroll">
         <Hero icon={<I.Paraphrase />} title="Paraphraser">
-          <p>{f.data?.summary ?? (ctx.doc.selected_text ? "Rewrite the selected text in a new style." : "Rewrite your text in a new style, or select a passage to rewrite just that.")}</p>
+          <p>{f.data?.summary ?? (ctx.doc.selected_text ? "Rewrite the selected text in a new style." : readsOnlyHighlight(ctx.doc.text) ? "Rewrite your text in a new style. In Google Docs, highlight the text first." : "Rewrite your text in a new style, or select a passage to rewrite just that.")}</p>
         </Hero>
         {f.loading ? <Steps steps={["Reading your text", "Rewriting", "Polishing"]} active={f.step} />
         : f.error ? <ErrorNotice ctx={ctx} error={f.error} />

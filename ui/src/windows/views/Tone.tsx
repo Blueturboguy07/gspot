@@ -4,7 +4,7 @@ import { NoDoc, TitleBar, Empty, useFeature, ErrorNotice } from "../Panel";
 import { readsOnlyHighlight } from "../../lib/platform";
 import * as I from "../../components/icons";
 
-interface ToneResult { too_short?: boolean; tones: { name: string; confidence: number }[]; summary: string }
+interface ToneResult { too_short?: boolean; tones: { name: string; confidence: number }[]; summary: string; /** The highlight in Google Docs that this is for. */ original?: string }
 
 export function Tone({ ctx }: { ctx: Ctx }) {
   const f = useFeature<ToneResult>("tone", ["Reading your text", "Detecting tone"]);
@@ -20,9 +20,10 @@ export function Tone({ ctx }: { ctx: Ctx }) {
     return () => window.clearTimeout(t);
   }, [ctx.doc?.id, ctx.doc?.active, ctx.doc?.version, f.loading]);
   if (!ctx.doc) return <NoDoc ctx={ctx} />;
-  const d = f.data;
   // Google Docs draws its text, so the box reads as empty and no check starts by itself.
   const unread = readsOnlyHighlight(ctx.doc.text);
+  // The tone of the text in another app would look like the tone of the Google Docs text.
+  const d = unread && f.data?.original === undefined ? null : f.data;
   return (
     <>
       <TitleBar title="Tone insights" onReload={() => f.run()} />
