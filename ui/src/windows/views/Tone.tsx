@@ -31,7 +31,7 @@ export function Tone({ ctx }: { ctx: Ctx }) {
         {f.loading && !d ? <div className="empty"><div className="spin" /><p style={{ marginTop: 16 }}>Detecting your tone.</p></div>
         : f.error ? <ErrorNotice ctx={ctx} error={f.error} />
         : !d || d.too_short ? (
-          <Empty icon={<I.ToneWave />} title="We couldn't detect your tone yet">{unread ? `In Google Docs, highlight ${d ? "more" : "your"} text, then press Check highlighted text.` : "Add more text to get tone insights."}</Empty>
+          <Empty icon={<I.ToneWave />} title="We couldn't detect your tone yet">{unread ? `In Google Docs, highlight ${d ? "at least 12 words" : "your text"}, then press Check highlighted text.` : "Add more text to get tone insights. Tone Detector needs at least 12 words."}</Empty>
         ) : (
           <>
             <div className="tone-list">

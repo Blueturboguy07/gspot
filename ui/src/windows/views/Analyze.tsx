@@ -38,7 +38,7 @@ export function Translate({ ctx }: { ctx: Ctx }) {
             <Empty icon={<I.Translate />} title="Ready to translate.">{highlight ? "In Google Docs, highlight the text that you want to translate." : "Select any text or translate the full page in one click."}</Empty>
             <div className="row-actions" style={{ justifyContent: "center" }}>
               {doc.selected_text && <button className="btn btn--primary" onClick={() => f.run({ target }, wordsNow(doc))}>Translate selection</button>}
-              <button className={"btn " + (doc.selected_text ? "btn--outline" : "btn--primary")} onClick={() => f.run({ target, whole: true }, wordsNow(doc, true))}>{highlight ? "Translate all highlighted text" : "Translate all"}</button>
+              <button className={"btn " + (doc.selected_text ? "btn--outline" : "btn--primary")} onClick={() => f.run({ target, whole: true }, wordsNow(doc, true))}>{highlight ? "Translate highlighted text" : "Translate all"}</button>
             </div>
           </>
         )}
@@ -222,7 +222,7 @@ export function Plagiarism({ ctx }: { ctx: Ctx }) {
           <>
             <div className="score-head" style={{ borderBottom: 0, paddingTop: 10 }}>
               <div className="score-big"><b>{Math.round(d.overall_pct)}%</b><span>matched</span></div>
-              <div><h3>{d.sources.length === 0 ? "No matches found" : `${d.sources.length} source${d.sources.length === 1 ? "" : "s"} with matching text`}</h3><p>Checked {d.words} words against the web with {d.searches ?? d.queries.length} searches.{d.search_via === "publik" ? " Searched with publik API." : d.search_via === "brave" ? " Searched with your Brave key." : ""}</p></div>
+              <div><h3>{d.sources.length === 0 ? "No matches found" : `${d.sources.length} source${d.sources.length === 1 ? "" : "s"} with matching text`}</h3><p>Checked {d.words} words against the web with {d.searches ?? d.queries.length} search{(d.searches ?? d.queries.length) === 1 ? "" : "es"}.{d.search_via === "publik" ? " Searched with publik API." : d.search_via === "brave" ? " Searched with your Brave key." : ""}</p></div>
             </div>
             {d.search_note && <div className="notice">{d.search_note}</div>}
             {d.sources.map((s, i) => (

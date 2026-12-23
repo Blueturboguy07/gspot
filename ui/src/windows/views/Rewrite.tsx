@@ -4,7 +4,7 @@ import type { Doc, MadeFor } from "../../lib/types";
 import { Hero, NoDoc, Steps, TitleBar, useFeature, Empty, ErrorNotice } from "../Panel";
 import { ipc } from "../../lib/ipc";
 import { AUDIENCES, PARAPHRASE_STYLES, VOICES, wordDiff } from "../../lib/text";
-import { readsOnlyHighlight } from "../../lib/platform";
+import { IS_WINDOWS, readsOnlyHighlight } from "../../lib/platform";
 import * as I from "../../components/icons";
 
 function Diff({ a, b }: { a: string; b: string }) {
@@ -20,7 +20,12 @@ export function RewriteResult({ ctx, madeFor, source, note, rewritten, usedSelec
   const [showDiff, setShowDiff] = useState(false);
   const [busy, setBusy] = useState(false);
   const apply = async () => {
-    const d = ctx.doc; if (!d) return;
+    const d = ctx.doc;
+    // An answer for Google Docs: with another program in front, the host cannot go back to the document.
+    if (!d || (IS_WINDOWS && source !== undefined && !d.active)) {
+      ctx.toast("Nothing changed: GSpot is not in your document now. Click in it, then press Replace.");
+      return;
+    }
     if (source === undefined && (!madeFor.text || d.id !== madeFor.doc || d.text.slice(madeFor.start, madeFor.end) !== madeFor.text)) {
       ctx.toast("Nothing changed: this answer is for other text. Go back to that text, or start the tool again.");
       return;
