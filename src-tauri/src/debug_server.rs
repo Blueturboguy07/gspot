@@ -73,7 +73,7 @@ fn handle(app: &AppHandle, shared: &Shared, path: &str, args: Value) -> Result<V
             let start = args["start"].as_u64().ok_or("start")? as usize;
             let end = args["end"].as_u64().ok_or("end")? as usize;
             let text = args["text"].as_str().ok_or("text")?.to_string();
-            crate::commands::replace_range_inner(app, shared, start, end, &text).map(|r| serde_json::to_value(r).unwrap())
+            crate::commands::replace_range_inner(app, shared, start, end, &text, args["source"].as_str()).map(|r| serde_json::to_value(r).unwrap())
         }
         "/feature" => {
             let name = args["name"].as_str().ok_or("name required")?.to_string();

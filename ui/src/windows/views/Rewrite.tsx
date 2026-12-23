@@ -9,12 +9,12 @@ function Diff({ a, b }: { a: string; b: string }) {
   return <div className="diff">{wordDiff(a, b).map((o, i) => o.kind === "same" ? <span key={i}>{o.text}</span> : o.kind === "del" ? <del key={i}>{o.text}</del> : <ins key={i}>{o.text}</ins>)}</div>;
 }
 
-export function RewriteResult({ ctx, original, rewritten, usedSelection, onBack }: { ctx: Ctx; original: string; rewritten: string; usedSelection: boolean; onBack: () => void }) {
+export function RewriteResult({ ctx, original, source, rewritten, usedSelection, onBack }: { ctx: Ctx; original: string; source?: string; rewritten: string; usedSelection: boolean; onBack: () => void }) {
   const [showDiff, setShowDiff] = useState(false);
   const apply = async () => {
     const d = ctx.doc; if (!d) return;
     const [s, e] = usedSelection ? [d.sel_start, d.sel_end] : [0, d.text.length];
-    try { const r = await ipc.replaceRange(s, e, rewritten); ctx.toast(r.method === "ax" ? "Replaced" : "Replaced via paste"); }
+    try { const r = await ipc.replaceRange(s, e, rewritten, source); ctx.toast(r.method === "ax" ? "Replaced" : "Replaced via paste"); }
     catch (err) { ctx.toast(String(err)); }
   };
   return (
@@ -44,7 +44,7 @@ export function Paraphraser({ ctx }: { ctx: Ctx }) {
         </Hero>
         {f.loading ? <Steps steps={["Reading your text", "Rewriting", "Polishing"]} active={f.step} />
         : f.error ? <ErrorNotice ctx={ctx} error={f.error} />
-        : f.data ? <RewriteResult ctx={ctx} original={f.data.original ?? src} rewritten={f.data.rewritten} usedSelection={f.data.used_selection} onBack={f.reset} />
+        : f.data ? <RewriteResult ctx={ctx} original={f.data.original ?? src} source={f.data.original} rewritten={f.data.rewritten} usedSelection={f.data.used_selection} onBack={f.reset} />
         : (
           <>
             <div className="section-label">Change writing style</div>
@@ -83,7 +83,7 @@ export function Humanizer({ ctx }: { ctx: Ctx }) {
         : f.data ? (
           <>
             <div className="section-label">Rewritten in {f.data.voice}</div>
-            <RewriteResult ctx={ctx} original={f.data.original ?? src} rewritten={f.data.rewritten} usedSelection={f.data.used_selection} onBack={f.reset} />
+            <RewriteResult ctx={ctx} original={f.data.original ?? src} source={f.data.original} rewritten={f.data.rewritten} usedSelection={f.data.used_selection} onBack={f.reset} />
             {f.data.changes?.length ? <ul style={{ color: "var(--text-subdued)", fontSize: 14, paddingLeft: 18, marginTop: 14 }}>{f.data.changes.map((c, i) => <li key={i}>{c}</li>)}</ul> : null}
           </>
         ) : creating ? (

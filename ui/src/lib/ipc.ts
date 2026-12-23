@@ -13,7 +13,8 @@ export const ipc = {
   getState: () => invoke<AppState>("get_state"),
   acceptAlert: (id: string, suggestion = 0) => invoke<{ method: string; new_text: string }>("accept_alert", { id, suggestion }),
   dismissAlert: (id: string) => invoke<void>("dismiss_alert", { id }),
-  replaceRange: (start: number, end: number, text: string) => invoke<{ method: string; new_text: string }>("replace_range", { start, end, text }),
+  /** `source`: the text that `text` is the answer for, when the host read it by copy (Google Docs on Windows). */
+  replaceRange: (start: number, end: number, text: string, source?: string) => invoke<{ method: string; new_text: string }>("replace_range", { start, end, text, source }),
   runFeature: <T = any>(name: string, args: Record<string, unknown> = {}) => invoke<T>("run_feature", { name, args }),
   chatSend: (reqId: string, messages: { role: string; content: string }[]) => invoke<string>("chat_send", { reqId, messages }),
   getSettings: () => invoke<Settings>("get_settings"),

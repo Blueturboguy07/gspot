@@ -23,7 +23,7 @@ export function Translate({ ctx }: { ctx: Ctx }) {
         : f.data ? (
           <>
             <div className="section-label">{f.data.detected_language ? `${f.data.detected_language} → ${target}` : target}</div>
-            <RewriteResult ctx={ctx} original={f.data.original ?? src} rewritten={f.data.translation} usedSelection={f.data.used_selection} onBack={f.reset} />
+            <RewriteResult ctx={ctx} original={f.data.original ?? src} source={f.data.original} rewritten={f.data.translation} usedSelection={f.data.used_selection} onBack={f.reset} />
             {f.data.idioms?.map((id, i) => (
               <div className="card" key={i} style={{ marginTop: 12 }}><div className="card__title" style={{ fontSize: 15 }}>“{id.text}”</div>
                 {id.meaning && <div className="card__desc"><b>Meaning</b> <i>{id.meaning}</i></div>}

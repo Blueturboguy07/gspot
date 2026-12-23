@@ -148,8 +148,6 @@ pub struct HostState {
     pub lint_dirty: bool,
     pub lost_focus_at: Option<Instant>,
     pub paused: bool,
-    /// The highlighted text last read by copy (Google Docs on Windows, `uia::highlighted`).
-    pub copied: String,
     /// Window labels whose webview reported it mounted (test introspection).
     pub ui_ready: Vec<String>,
     pub ui_log: Vec<String>,

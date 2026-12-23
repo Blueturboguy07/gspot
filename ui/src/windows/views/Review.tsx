@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { Ctx } from "../Panel";
 import { NoDoc, Empty, ErrorNotice } from "../Panel";
 import { ipc } from "../../lib/ipc";
-import { IS_WINDOWS } from "../../lib/platform";
+import { DOCS_HINT, IS_WINDOWS } from "../../lib/platform";
 import { wordDiff } from "../../lib/text";
 import type { Alert, Category, SpotResult } from "../../lib/types";
 import * as I from "../../components/icons";
@@ -38,9 +38,6 @@ export function alertMode(a: Alert): "replace" | "remove" | "note" {
   if (a.suggestions.length === 0) return "note";
   return a.suggestions[0] === "" ? "remove" : "replace";
 }
-
-/** Google Docs draws its text: on Windows GSpot reads it only by copying the highlight. */
-const DOCS_HINT = "In Google Docs, highlight your text, then use Paraphraser or Humanizer.";
 
 export function Review({ ctx }: { ctx: Ctx }) {
   const [tab, setTab] = useState<Category>(initialTab);

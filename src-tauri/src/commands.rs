@@ -15,7 +15,7 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 #[cfg(not(windows))]
 const NO_TEXT: &str = "The text field is empty.";
 #[cfg(windows)]
-const NO_TEXT: &str = "GSpot sees no text here. In Google Docs, highlight your text first, then use Paraphraser or Humanizer.";
+const NO_TEXT: &str = "GSpot sees no text here. In Google Docs, highlight your text first, then use Paraphraser, Humanizer or Tone Detector.";
 
 fn doc_snapshot(shared: &Shared) -> Option<(HostDoc, crate::platform::Element)> {
     let st = shared.lock().unwrap();
@@ -78,17 +78,17 @@ pub fn dismiss_alert_inner(app: &AppHandle, shared: &Shared, id: &str) -> Result
     Ok(())
 }
 
-pub fn replace_range_inner(app: &AppHandle, shared: &Shared, start: usize, end: usize, text: &str) -> Result<crate::apply::ApplyResult, String> {
+/// `source` is the text that `text` is the answer for, when GSpot read it by copy (Google Docs on Windows).
+pub fn replace_range_inner(app: &AppHandle, shared: &Shared, start: usize, end: usize, text: &str, source: Option<&str>) -> Result<crate::apply::ApplyResult, String> {
     let (doc, el) = doc_snapshot(shared).ok_or("No text field is connected.")?;
     let end = end.max(start);
     #[cfg(windows)]
-    if doc.text.is_empty() && crate::uia::is_browser(&doc.bundle_id) {
-        let copied = shared.lock().unwrap().copied.clone();
-        if !copied.is_empty() {
-            crate::uia::highlighted(&el, Some((copied, text.into()))).map_err(err)?;
-            return Ok(crate::apply::ApplyResult { method: crate::apply::Method::Paste, new_text: text.into() });
-        }
+    if let Some(source) = source {
+        crate::uia::highlighted(&el, Some((source.into(), text.into()))).map_err(err)?.ok_or("This answer is for text in Google Docs. Highlight that text there again, then press Replace.")?;
+        return Ok(crate::apply::ApplyResult { method: crate::apply::Method::Paste, new_text: text.into() });
     }
+    #[cfg(not(windows))]
+    let _ = source;
     let res = crate::platform::replace_range(&el, doc.pid, start, end - start, text, &doc.text).map_err(err)?;
     {
         let mut st = shared.lock().unwrap();
@@ -153,16 +153,17 @@ fn resolve_text(shared: &Shared, args: &Value) -> Result<(String, String, bool),
 }
 
 /// Google Docs draws its text, so its field reads as empty: for a tool that the person started,
-/// read the highlighted text by copy and pass it on as `text`. AI Rewriter is not in the list,
-/// because it scans by itself, and GSpot must not press keys in the browser by itself.
+/// read the highlighted text by copy and pass it on as `text`. GSpot must never copy by itself:
+/// AI Rewriter is not in the list, because it scans by itself, and the automatic run of Tone
+/// Detector sends its own `text`.
 #[cfg(windows)]
 fn read_highlighted(shared: &Shared, name: &str, args: Value) -> Result<Value, String> {
     let started = matches!(name, "paraphrase" | "humanize" | "translate" | "explain" | "tone" | "reactions" | "detector" | "plagiarism");
     let Some((doc, el)) = doc_snapshot(shared) else { return Ok(args) };
-    if !started || args["text"].is_string() || !doc.active || !doc.text.is_empty() || !crate::uia::is_browser(&doc.bundle_id) {
+    if !started || args["text"].is_string() || !doc.active || !doc.text.is_empty() {
         return Ok(args);
     }
-    let text = crate::uia::highlighted(&el, None).map_err(err)?;
+    let Some(text) = crate::uia::highlighted(&el, None).map_err(err)? else { return Ok(args) };
     if text.trim().is_empty() {
         return Err(NO_TEXT.into());
     }
@@ -170,7 +171,6 @@ fn read_highlighted(shared: &Shared, name: &str, args: Value) -> Result<Value, S
     if text.chars().count() > 12_000 {
         return Err("The highlighted text is too long. Highlight 12,000 characters (about 2,000 words) or fewer.".into());
     }
-    shared.lock().unwrap().copied = text.clone();
     let mut args = if args.is_object() { args } else { json!({}) };
     args["text"] = json!(text);
     args["highlighted"] = json!(true);
@@ -410,8 +410,8 @@ pub fn dismiss_alert(app: AppHandle, state: State<'_, Shared>, id: String) -> Re
 }
 
 #[tauri::command]
-pub fn replace_range(app: AppHandle, state: State<'_, Shared>, start: usize, end: usize, text: String) -> Result<crate::apply::ApplyResult, String> {
-    replace_range_inner(&app, &state, start, end, &text)
+pub fn replace_range(app: AppHandle, state: State<'_, Shared>, start: usize, end: usize, text: String, source: Option<String>) -> Result<crate::apply::ApplyResult, String> {
+    replace_range_inner(&app, &state, start, end, &text, source.as_deref())
 }
 
 #[tauri::command]

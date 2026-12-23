@@ -21,12 +21,13 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::sleep;
-use std::time::Duration;
-use clipboard_win::{formats::{CF_BITMAP, CF_DIB, CF_ENHMETAFILE, CF_GDIOBJLAST, CF_METAFILEPICT, CF_OWNERDISPLAY, CF_PALETTE}, raw};
+use std::time::{Duration, Instant};
+use clipboard_win::{formats::{CF_BITMAP, CF_ENHMETAFILE, CF_GDIOBJLAST, CF_HDROP, CF_LOCALE, CF_METAFILEPICT, CF_OWNERDISPLAY, CF_PALETTE}, raw};
 use windows::core::{Interface, BSTR, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::System::DataExchange::SetClipboardData;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::Graphics::Gdi::{ClientToScreen, CombineRgn, CreateRectRgn, DeleteObject, MonitorFromPoint, SetWindowRgn, MONITOR_DEFAULTTONEAREST, RGN_OR};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, CombineRgn, CopyEnhMetaFileW, CreateRectRgn, DeleteEnhMetaFile, DeleteObject, MonitorFromPoint, SetWindowRgn, HENHMETAFILE, MONITOR_DEFAULTTONEAREST, RGN_OR};
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, SAFEARRAY};
 use windows::Win32::System::Ole::{SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound, SafeArrayUnaccessData};
@@ -433,6 +434,25 @@ impl Watcher {
             Some(found)
         }
     }
+
+    /// Is this text box in a Google Docs document? Chrome, Edge and the other Chromium browsers, and
+    /// Firefox, answer the page address as the value of the page element, whatever the language. The
+    /// typing box of Docs sits in a frame without an address, so the nearest web address above it counts.
+    fn in_google_docs(&self, el: &Element) -> bool {
+        let Some(walker) = self.auto.as_ref().and_then(|a| unsafe { a.RawViewWalker() }.ok()) else { return false };
+        let mut at = el.0.el.clone();
+        for _ in 0..100 {
+            let Ok(parent) = (unsafe { walker.GetParentElement(&at) }) else { return false };
+            at = parent;
+            let value = unsafe { at.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).and_then(|v| v.CurrentValue()) };
+            let address = value.map(|v| v.to_string()).unwrap_or_default();
+            if address.starts_with("https://") || address.starts_with("http://") {
+                let page = address.split(['?', '#']).next().unwrap_or_default();
+                return page.strip_prefix("https://docs.google.com/").is_some_and(|path| path.split('/').any(|part| part == "document"));
+            }
+        }
+        false
+    }
 }
 
 /// The document's IsReadOnly text attribute, when the provider answers it.
@@ -791,27 +811,67 @@ fn open_clipboard() -> Option<clipboard_win::Clipboard> {
     })
 }
 
-/// Everything on the clipboard, byte for byte. Dropping it puts it back.
-struct SavedClipboard(Vec<(u32, Vec<u8>)>);
+/// Keep what is on the clipboard out of the Windows clipboard history and off the person's other
+/// devices: Microsoft documents this one format for both. The clipboard must be open.
+fn keep_out_of_history() {
+    if let Some(f) = raw::register_format("ExcludeClipboardContentFromMonitorProcessing") {
+        let _ = raw::set_without_clear(f.get(), &[0; 4]);
+    }
+}
+
+/// One format on the clipboard, as GSpot can put it back.
+enum Saved {
+    Bytes(Vec<u8>),
+    Picture(HENHMETAFILE),
+    /// No data: the format says something by being there (a column copy in a code editor).
+    Mark,
+}
+
+/// Object and link formats (Office, OLE). They work only while the copy belongs to the program that
+/// made it, and reading some of them makes Word add a bookmark or show an error (AutoHotkey found
+/// this and leaves them out too). The text, tables and pictures of the same copy have other formats.
+const OBJECT_FORMATS: [&str; 9] = ["DataObject", "Ole Private Data", "Object Descriptor", "ObjectLink", "OwnerLink", "Link Source", "Link Source Descriptor", "Native", "Embed Source"];
+
+/// What was on the clipboard. Dropping it puts it back.
+struct SavedClipboard(Vec<(u32, Saved)>);
 
 impl SavedClipboard {
-    /// `None` when the clipboard holds something that cannot be put back as it was.
+    /// `None` when the person would lose what they copied.
     fn take() -> Option<Self> {
         let _open = open_clipboard()?;
-        let formats: Vec<u32> = raw::EnumFormats::new().collect();
-        let mut saved = Vec::new();
-        for f in formats.iter().copied() {
-            match f {
-                // Handles, not bytes. Windows makes these two again from the DIB next to them.
-                CF_BITMAP | CF_PALETTE if formats.contains(&CF_DIB) => continue,
-                CF_BITMAP | CF_PALETTE | CF_METAFILEPICT | CF_ENHMETAFILE | CF_OWNERDISPLAY..=CF_GDIOBJLAST => return None,
-                _ => {}
-            }
-            let mut bytes = Vec::new();
-            raw::get_vec(f, &mut bytes).ok()?;
-            saved.push((f, bytes));
+        let formats: Vec<(u32, String)> = raw::EnumFormats::new().map(|f| (f, raw::format_name_big(f).unwrap_or_default())).collect();
+        // Files that exist only inside the program that copied them (a mail attachment).
+        if formats.iter().any(|(_, name)| name.starts_with("FileGroupDescriptor")) && !raw::is_format_avail(CF_HDROP) {
+            return None;
         }
-        Some(Self(saved))
+        let mut saved = Vec::new();
+        for (f, name) in &formats {
+            let item = match *f {
+                // Windows makes these again from the DIB and the enhanced metafile that it lists with them.
+                CF_BITMAP | CF_PALETTE | CF_METAFILEPICT => continue,
+                CF_ENHMETAFILE => {
+                    let Ok(h) = raw::get_clipboard_data(*f) else { continue };
+                    let copy = unsafe { CopyEnhMetaFileW(HENHMETAFILE(h.as_ptr()), PCWSTR::null()) };
+                    if copy.is_invalid() {
+                        continue;
+                    }
+                    Saved::Picture(copy)
+                }
+                // Handles that only the program that copied can use or draw.
+                CF_OWNERDISPLAY..=CF_GDIOBJLAST => continue,
+                _ if OBJECT_FORMATS.iter().any(|o| o.eq_ignore_ascii_case(name)) => continue,
+                _ => {
+                    let mut bytes = Vec::new();
+                    match raw::get_vec(*f, &mut bytes) {
+                        Ok(n) if n > 0 => Saved::Bytes(bytes),
+                        _ => Saved::Mark,
+                    }
+                }
+            };
+            saved.push((*f, item));
+        }
+        let kept = formats.is_empty() || saved.iter().any(|(f, item)| *f != CF_LOCALE && !matches!(item, Saved::Mark));
+        kept.then_some(Self(saved))
     }
 }
 
@@ -822,59 +882,108 @@ impl Drop for SavedClipboard {
             return;
         };
         let _ = raw::empty();
-        for (f, bytes) in &self.0 {
-            if let Err(e) = raw::set_without_clear(*f, bytes) {
+        for (f, item) in &self.0 {
+            let put = match item {
+                Saved::Bytes(bytes) => raw::set_without_clear(*f, bytes).map_err(|e| e.to_string()),
+                Saved::Picture(h) => unsafe { SetClipboardData(*f, Some(HANDLE(h.0))) }.map(|_| ()).map_err(|e| {
+                    let _ = unsafe { DeleteEnhMetaFile(Some(*h)) };
+                    e.to_string()
+                }),
+                // Answers "no handle" also when it worked.
+                Saved::Mark => {
+                    let _ = unsafe { SetClipboardData(*f, None) };
+                    Ok(())
+                }
+            };
+            if let Err(e) = put {
                 log::warn!("clipboard format {f} was not put back: {e}");
             }
+        }
+        // The history has it from the first time, and a password must stay out of it.
+        if !self.0.is_empty() {
+            keep_out_of_history();
         }
     }
 }
 
-/// Browsers, the only apps where GSpot reads by copy: in other apps Ctrl+C can mean "stop".
-pub fn is_browser(exe: &str) -> bool {
-    matches!(exe, "chrome.exe" | "msedge.exe" | "firefox.exe" | "brave.exe" | "opera.exe" | "vivaldi.exe" | "arc.exe" | "chromium.exe")
+/// Press Ctrl+C and take the text off the clipboard the moment that the page lets go of it, before
+/// the clipboard history reads it. Empty when nothing is highlighted.
+fn copy_highlight(wait: Duration) -> String {
+    let before = raw::seq_num();
+    let end = Instant::now() + wait;
+    press_ctrl(VK_C);
+    let mut text = Vec::new();
+    while Instant::now() < end {
+        sleep(Duration::from_millis(1));
+        if raw::seq_num() == before {
+            continue;
+        }
+        let Ok(_open) = clipboard_win::Clipboard::new() else { continue };
+        if raw::get_string(&mut text).is_ok() {
+            let _ = raw::empty();
+            break;
+        }
+    }
+    String::from_utf8(text).unwrap_or_default()
 }
 
-/// The highlighted text of a page that draws its text (Google Docs), read with Ctrl+C; empty when
-/// nothing is highlighted. With `swap` = (text read before, new text) it then pastes the new text
-/// over the highlight, but only while the highlight is still the text read before.
-pub fn highlighted(el: &Element, swap: Option<(String, String)>) -> Result<String> {
+/// The highlighted text of a Google Docs page, which draws its text, read with Ctrl+C; empty when
+/// nothing is highlighted, `None` when the box is not in Google Docs (there Ctrl+C can mean "stop").
+/// With `swap` = (text that the answer is for, answer) it then pastes the answer over the highlight,
+/// but only while the highlight is still that text. Only for a tool or Replace that the person pressed.
+pub fn highlighted(el: &Element, swap: Option<(String, String)>) -> Result<Option<String>> {
+    // Two at once would save and put back each other's clipboard.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let el = el.clone();
     std::thread::Builder::new()
         .name("highlighted".into())
         .spawn(move || {
-            set_foreground(el.0.top);
-            // Press keys only while this same box has the focus. The watcher never answers a password box.
+            let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
             let watcher = Watcher::new();
-            let ready = (0..20).any(|_| {
+            if !watcher.in_google_docs(&el) {
+                return Ok(None);
+            }
+            // Asked before every key press: this same box has the focus. The watcher never answers a password box.
+            let ready = || foreground() == el.0.top && watcher.focused_editable().is_some_and(|(now, _)| now.same_as(&el));
+            let not_reading = || anyhow!("GSpot is not reading a text box now. Click in the text box that you want to use, then try again.");
+            set_foreground(el.0.top);
+            if !(0..20).any(|_| {
                 sleep(Duration::from_millis(50));
-                foreground() == el.0.top && watcher.focused_editable().is_some_and(|(now, _)| now.same_as(&el))
-            });
-            if !ready {
-                return Err(anyhow!("GSpot is not reading a text box now. Click in the text box that you want to use, then try again."));
+                ready()
+            }) {
+                return Err(not_reading());
             }
             let _saved = SavedClipboard::take().ok_or_else(|| anyhow!("GSpot stopped, because it could not put back what you copied last. Copy a few words of plain text, then try again."))?;
-            let mut clipboard = arboard::Clipboard::new()?;
-            let before = raw::seq_num();
-            press_ctrl(VK_C);
-            let copied = (0..40)
-                .find_map(|_| {
-                    sleep(Duration::from_millis(25));
-                    if raw::seq_num() == before { None } else { clipboard.get_text().ok() }
-                })
-                .unwrap_or_default();
-            if let Some((old, new)) = swap {
-                if copied != old {
-                    return Err(anyhow!("The highlighted text changed. Highlight the same text again, then press Replace."));
-                }
-                // A highlighted paragraph ends with its line break: keep it.
-                clipboard.set_text(format!("{}{}", new.trim_end(), &old[old.trim_end().len()..]))?;
-                sleep(Duration::from_millis(60));
-                press_ctrl(VK_V);
-                // The page cannot be read back, so give a slow one time to take the text.
-                sleep(Duration::from_millis(800));
+            if !ready() {
+                return Err(not_reading());
             }
-            Ok(copied)
+            let copied = copy_highlight(Duration::from_secs(1));
+            let Some((source, answer)) = swap else { return Ok(Some(copied)) };
+            if copied != source {
+                return Err(anyhow!("The highlighted text is not the text that this answer is for. Highlight that text again, then press Replace."));
+            }
+            // The highlight can start or end with line breaks or spaces: keep them.
+            let lead = &source[..source.len() - source.trim_start().len()];
+            let tail = &source[source.trim_end().len()..];
+            {
+                let _open = open_clipboard().ok_or_else(|| anyhow!("Another program is using the clipboard. Try again."))?;
+                raw::set_string(&format!("{lead}{}{tail}", answer.trim())).map_err(|e| anyhow!("GSpot could not use the clipboard: {e}"))?;
+                keep_out_of_history();
+            }
+            sleep(Duration::from_millis(60));
+            if !ready() {
+                return Err(anyhow!("GSpot replaced nothing, because you moved to another text box. Highlight the text again, then press Replace."));
+            }
+            press_ctrl(VK_V);
+            // Give a slow page time to take the text.
+            sleep(Duration::from_millis(800));
+            // The page cannot be read back. But a paste ends the highlight, and Ctrl+C then copies
+            // nothing; a document that only shows its text keeps the highlight.
+            match ready().then(|| copy_highlight(Duration::from_millis(500))) {
+                Some(now) if now.is_empty() => Ok(Some(copied)),
+                Some(now) if now == source => Err(anyhow!("This document did not take the new text. Check that you can edit it, and that it is not in Viewing mode.")),
+                _ => Err(anyhow!("GSpot pasted the new text, but could not see if the document took it. Look at your document.")),
+            }
         })?
         .join()
         .map_err(|_| anyhow!("Reading the highlighted text stopped unexpectedly."))?
