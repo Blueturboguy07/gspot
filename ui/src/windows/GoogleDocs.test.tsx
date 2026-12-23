@@ -52,6 +52,13 @@ class Desktop {
   hold = false;
   /** What the host says Replace will lose or refuse, read from the formatting of the highlight. */
   note: string | null = null;
+  /** The host says that Replace would refuse this highlight. */
+  blocked = false;
+  /** What AI Chat sent to the model: the last message of each send. */
+  chats: string[] = [];
+  /** How often the panel asked the host to replace; `holdReplace` keeps each call open. */
+  replaces = 0;
+  holdReplace = false;
   /** The host refuses the next Replace with this sentence and changes nothing. */
   refusal: string | null = null;
   settings: Record<string, unknown> = {
@@ -77,11 +84,22 @@ class Desktop {
     if (cmd === "get_state") return this.state();
     if (cmd === "get_settings") return this.settings;
     if (cmd === "run_feature") return this.run(args.name, args.args ?? {});
-    if (cmd === "replace_range") return this.replace(args);
+    if (cmd === "replace_range") {
+      this.replaces++;
+      if (this.holdReplace) await new Promise<void>((done) => this.held.push(done));
+      return this.replace(args);
+    }
+    if (cmd === "chat_send") { this.chats.push(args.messages.at(-1).content); return args.reqId; }
     return null;
   }
 
   private async run(feature: string, args: any): Promise<unknown> {
+    // The read that AI Chat asks for: the highlight, the same way as the tools read it.
+    if (feature === "highlight") {
+      this.copies.push(this.front.page.highlight);
+      if (!this.front.page.highlight.trim()) throw "GSpot sees no text here. Highlight your text first.";
+      return { original: this.front.page.highlight, used_selection: true };
+    }
     if (!TOOLS.includes(feature)) return { phrases: [], words: 0, too_short: true };
     const b = this.front;
     let text: string; let original: string | undefined; let selection = false;
@@ -101,7 +119,7 @@ class Desktop {
       idioms: [], terms: [], changes: [], tones: [{ name: "Calm", confidence: 0.6 }], remember: [], ask: [], audience: "", authenticity: 80, ai_likelihood: 20, reasons: [], most_ai_sentence: "",
       signals: { burstiness: 0.5, avg_sentence_len: 12, ai_phrases_per_100w: 0, human_markers: 1 }, method: "a test", overall_pct: 10, queries: ["q"], words: 20,
       sources: feature === "plagiarism" ? [{ url: "https://example.com", title: said, site: "example.com", matched_words: 3, matched_pct: 10, snippet: "", citations: { APA: "", MLA: "" } }] : [],
-      used_selection: selection, ...(original === undefined ? {} : { original, replace_note: this.note }),
+      used_selection: selection, ...(original === undefined ? {} : { original, replace_note: this.note, replace_blocked: this.blocked }),
     };
   }
 
@@ -699,5 +717,112 @@ describe("when Replace could not do anything, the panel says why", () => {
     await press("Replace");
     await settle(2_000);
     expect(toast()).toBe(REASONS[2]);
+  });
+});
+
+const attach = "Attach the current selection";
+const composer = () => screen.querySelector<HTMLTextAreaElement>(".chat__input")!;
+async function type(text: string) {
+  const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+  await act(async () => { set.call(composer(), text); composer().dispatchEvent(new Event("input", { bubbles: true })); });
+}
+const pressEnter = async () => { await act(async () => { composer().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); }); await settle(10); };
+
+describe("AI Chat in Google Docs uses the highlight, and only on a press", () => {
+  const highlight = `${FIRST}\n\n${SECOND}`;
+
+  it("Summarize this page sends the whole highlight", async () => {
+    await openPanel(googleDoc(highlight));
+    await open("AI Chat");
+    expect(desk.copies).toEqual([]);
+    await press("Summarize this page");
+    expect(desk.copies).toEqual([highlight]);
+    expect(desk.chats).toEqual([`Summarize this page.\n\n${highlight}`]);
+  });
+
+  it("the attach button puts the whole highlight after what the person typed", async () => {
+    await openPanel(googleDoc(highlight));
+    await open("AI Chat");
+    await type("What is this about?");
+    expect(desk.copies).toEqual([]);
+    await press(attach);
+    expect(composer().value).toBe(`What is this about?\n\n${highlight}`);
+    await pressEnter();
+    expect(desk.chats).toEqual([`What is this about?\n\n${highlight}`]);
+    expect(desk.copies).toEqual([highlight]);
+    expect(pageText(desk.front)).toBe(`Chapter one.\n\n${highlight}\n\nChapter two.`);
+  });
+
+  it.each(["Summarize this page", attach])("%s with nothing highlighted sends nothing and says so", async (label) => {
+    await openPanel(googleDoc(""));
+    await open("AI Chat");
+    await press(label);
+    expect(desk.chats).toEqual([]);
+    expect(composer().value).toBe("");
+    expect(toast()).toContain("Highlight your text first");
+  });
+
+  it("opening AI Chat, waiting, typing and sending read nothing from the document", async () => {
+    await openPanel(googleDoc(highlight));
+    await open("AI Chat");
+    await settle(30_000);
+    await type("Hello");
+    await pressEnter();
+    expect(desk.chats).toEqual(["Hello"]);
+    expect(desk.copies).toEqual([]);
+  });
+
+  it("Notepad: attach takes the selected words, Summarize reads no highlight", async () => {
+    const box = notepad(NOTE);
+    box.selection = [0, 9];
+    await openPanel(box);
+    await open("AI Chat");
+    await press(attach);
+    expect(composer().value).toBe(NOTE.slice(0, 9));
+    await press("Summarize this page");
+    expect(desk.chats).toEqual(["Summarize this page."]);
+    expect(desk.copies).toEqual([]);
+  });
+});
+
+describe("Replace under an answer for Google Docs", () => {
+  const WHY = "Replace would break the table, so highlight text inside one cell and start the tool again, or press Copy and paste it yourself.";
+
+  it.each(REWRITERS)("$tool: a double click asks the host once, and the text changes once", async ({ tool, start, feature }) => {
+    await openPanel(googleDoc(FIRST));
+    await open(tool);
+    await press(start);
+    desk.holdReplace = true;
+    const b = replaceButton()!;
+    await act(async () => { b.click(); });
+    await settle(120);
+    await act(async () => { b.click(); });
+    await settle(10);
+    while (desk.held.length) await answerArrives();
+    expect(desk.replaces).toBe(1);
+    expect(pageText(desk.front)).toBe(`Chapter one.\n\n${answerFor(feature, FIRST)}\n\nChapter two.`);
+  });
+
+  it.each(REWRITERS)("$tool: a refused highlight disables the button and says why before any press", async ({ tool, start }) => {
+    await openPanel(googleDoc(FIRST));
+    desk.blocked = true;
+    desk.note = WHY;
+    await open(tool);
+    await press(start);
+    expect(replaceButton()!.disabled).toBe(true);
+    expect(shown()).toContain(WHY);
+    await act(async () => { replaceButton()!.click(); });
+    await settle(10);
+    expect(desk.replaces).toBe(0);
+    expect(buttons().find((b) => b.textContent!.trim() === "Copy")?.disabled).toBe(false);
+  });
+
+  it.each(REWRITERS)("$tool: a warning alone leaves the button usable", async ({ tool, start }) => {
+    await openPanel(googleDoc(FIRST));
+    desk.note = "Replace pastes plain text, so links will be lost.";
+    await open(tool);
+    await press(start);
+    expect(replaceButton()!.disabled).toBe(false);
+    expect(shown()).toContain(desk.note);
   });
 });

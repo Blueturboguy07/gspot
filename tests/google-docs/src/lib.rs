@@ -5,6 +5,10 @@
 //! What a page does with the keyboard and the clipboard follows Chromium: Ctrl+C with nothing
 //! highlighted leaves the clipboard alone, a copy reaches the clipboard a moment later, line breaks
 //! are CR LF on the clipboard, a paste reads the clipboard a moment after the key and ends the highlight.
+//!
+//! A `Drawn` page is Google Docs as measured in docs/GOOGLE-DOCS-CLIPBOARD.md (tests/measured.rs checks
+//! every row of both tables). In `text`, '\n' ends a paragraph and '\u{b}' is Shift+Enter; `blocks`
+//! says what each paragraph is. Where the tables say nothing, the pretend page does the plain thing.
 
 pub mod world {
     use std::collections::HashMap;
@@ -20,6 +24,50 @@ pub mod world {
         Plain,
         /// A terminal in a web page: Ctrl+C stops what runs there.
         Terminal,
+    }
+
+    /// What one paragraph of a Google Docs document is.
+    #[derive(Clone, Copy, PartialEq, Debug, Default)]
+    pub enum Block {
+        #[default]
+        Para,
+        Heading(u8),
+        /// A list item and its level, from 1.
+        Item(u8),
+        /// The one paragraph of a table cell.
+        Cell,
+    }
+    /// The look of plain words, as Docs writes it on every span.
+    pub const SPAN: &str = "font-size:11pt;font-family:Arial,sans-serif;color:#000000;background-color:transparent;font-weight:400;font-style:normal;font-variant:normal;text-decoration:none;vertical-align:baseline;white-space:pre-wrap;";
+
+    /// The Windows "HTML Format" of a Google Docs copy: header, fragment marks and Docs' own wrapper.
+    pub fn docs_clipboard_html(inside: &str) -> String {
+        format!("Version:0.9\r\nStartHTML:0000000105\r\n<html>\r\n<body>\r\n<!--StartFragment--><meta charset='utf-8'><b style=\"font-weight:normal;\" id=\"docs-internal-guid-1a2b3c\">{inside}</b><!--EndFragment-->\r\n</body>\r\n</html>")
+    }
+
+    /// The text that Google Docs takes from pasted HTML.
+    pub fn pasted_html(html: &str) -> String {
+        let html = html.split_once("<!--StartFragment-->").map_or(html, |(_, rest)| rest.split("<!--EndFragment-->").next().unwrap_or(rest));
+        let (mut out, mut line) = (String::new(), String::new());
+        // Plain spaces collapse, also in `pre-wrap`; "&#160;" and tabs stay.
+        fn flush(out: &mut String, line: &mut String) {
+            let words: Vec<&str> = line.split(' ').filter(|w| !w.is_empty()).collect();
+            let text = words.join(" ").replace("&#160;", " ").replace("&nbsp;", " ").replace("&#11;", "\u{b}").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+            out.push_str(&text);
+            line.clear();
+        }
+        for (i, piece) in html.split('<').enumerate() {
+            let (tag, after) = if i == 0 { ("", piece) } else { piece.split_once('>').unwrap_or((piece, "")) };
+            let name = tag.trim_start_matches('/').split([' ', '/']).next().unwrap_or_default().to_ascii_lowercase();
+            let block = matches!(name.as_str(), "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
+            if (name == "br" && !tag.starts_with('/')) || (block && tag.starts_with('/')) {
+                flush(&mut out, &mut line);
+                out.push('\n');
+            }
+            line.extend(after.chars().filter(|c| !matches!(c, '\r' | '\n')));
+        }
+        flush(&mut out, &mut line);
+        out
     }
 
     #[derive(Clone, Debug)]
@@ -47,6 +95,10 @@ pub mod world {
         pub html: Option<String>,
         /// Line breaks that the page adds to the plain text of a copy, in front and behind.
         pub copy_adds: (&'static str, &'static str),
+        /// What each paragraph is, from the first; the ones after the end of the list are plain.
+        pub blocks: Vec<Block>,
+        /// The person highlights this the moment that the page took a paste.
+        pub reselect_after_paste: Option<(usize, usize)>,
     }
 
     impl Page {
@@ -61,6 +113,60 @@ pub mod world {
             self.text.replace_range(self.highlight.0..self.highlight.1, new);
             let caret = self.highlight.0 + new.len();
             self.highlight = (caret, caret);
+        }
+        pub fn block(&self, paragraph: usize) -> Block {
+            self.blocks.get(paragraph).copied().unwrap_or_default()
+        }
+        fn paragraph_at(&self, byte: usize) -> usize {
+            self.text[..byte].matches('\n').count()
+        }
+
+        /// What Ctrl+C gives in Google Docs: the plain text ("\n" for each break) and the HTML fragment.
+        fn docs_copy(&self) -> (String, String) {
+            let sel = self.highlighted();
+            let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('\u{b}', "<br />");
+            let span = |s: &str| format!("<span style=\"{SPAN}\">{}</span>", esc(s));
+            let plain = |s: &str| s.replace('\u{b}', "\n");
+            // Inside one paragraph: spans only.
+            if !sel.contains('\n') {
+                return (plain(sel), span(sel));
+            }
+            let mut pieces: Vec<&str> = sel.split('\n').collect();
+            if sel.ends_with('\n') {
+                pieces.pop();
+            }
+            let first = self.paragraph_at(self.highlight.0);
+            let p = |s: &str| format!("<p dir=\"ltr\" style=\"line-height:1.38;margin-top:0pt;\">{}</p>", span(s));
+            if pieces.len() == 1 && self.block(first) == Block::Cell {
+                let table = format!("<div dir=\"ltr\"><table style=\"border:none;\"><colgroup><col width=\"300\"/></colgroup><tbody><tr><td style=\"border-left:solid #000000 1pt;\">{}</td></tr></tbody></table></div>", p(pieces[0]));
+                return (format!("\n{}\n\n", plain(pieces[0])), table);
+            }
+            // Several paragraphs, or a whole one: a break behind the last one, also when it stops half way.
+            let mut text = plain(&pieces.join("\n")) + "\n";
+            let (mut html, mut listed) = (String::new(), false);
+            for (k, piece) in pieces.iter().enumerate() {
+                let block = self.block(first + k);
+                let empty_item = piece.is_empty() && k == 0 && matches!(block, Block::Item(_));
+                // From the end of a list item: one break more in the plain text, one empty item.
+                if empty_item {
+                    text.insert(0, '\n');
+                }
+                let item = matches!(block, Block::Item(_)) && (!piece.is_empty() || empty_item);
+                if item != listed {
+                    html += if item { "<ul style=\"margin-top:0;\">" } else { "</ul>" };
+                    listed = item;
+                }
+                html += &match block {
+                    Block::Item(level) if item => format!("<li dir=\"ltr\" style=\"list-style-type:disc;\" aria-level=\"{level}\">{}</li>", if piece.is_empty() { "<br />".into() } else { p(piece) }),
+                    _ if piece.is_empty() => "<br />".into(),
+                    Block::Heading(n) => format!("<h{n} dir=\"ltr\">{}</h{n}>", span(piece)),
+                    _ => p(piece),
+                };
+            }
+            if listed {
+                html += "</ul>";
+            }
+            (text, html)
         }
     }
 
@@ -87,6 +193,8 @@ pub mod world {
         pub docked: Vec<String>,
         /// What the tools were given: (tool, text).
         pub asked: Vec<(String, String)>,
+        /// The clipboard at each paste that a page took: (format name or number, bytes).
+        pub pasted: Vec<Vec<(String, Vec<u8>)>>,
         later: Vec<(u64, Later)>,
     }
 
@@ -144,20 +252,25 @@ pub mod world {
             self.clip = items;
             self.changes += 1;
         }
-        fn page_copies(&mut self, page: usize, text: String) {
+        fn page_copies(&mut self, page: usize, text: String, span: (usize, usize)) {
             if self.open_by.is_some() || self.clip_taken_until > self.now {
-                return self.after(5, move |w| w.page_copies(page, text));
+                return self.after(5, move |w| w.page_copies(page, text, span));
             }
             let wait = std::mem::take(&mut self.pages[page].waits_for_owner);
             if wait > 0 {
                 self.clip_taken_until = self.now + wait;
-                return self.after(wait, move |w| w.page_copies(page, text));
+                return self.after(wait, move |w| w.page_copies(page, text, span));
             }
             let html = self.register("HTML Format");
             let (front, back) = self.pages[page].copy_adds;
-            let markup = self.pages[page].html.clone().unwrap_or_else(|| format!("<p>{text}</p>"));
+            let docs = self.pages[page].kind == Kind::Drawn;
+            // `text` is what was highlighted at the key press; `shape` is how Docs writes it.
+            let (text, shape) = if docs { let mut at_press = self.pages[page].clone(); at_press.highlight = span; at_press.text = text; at_press.docs_copy() } else { (text[span.0..span.1].to_string(), String::new()) };
             let plain = format!("{front}{text}{back}").replace('\n', "\r\n");
-            self.set_clip(vec![(super::raw::TEXT, plain.into_bytes()), (html, markup.into_bytes())]);
+            let markup = self.pages[page].html.clone().or_else(|| docs.then(|| docs_clipboard_html(&shape)));
+            let mut items = vec![(super::raw::TEXT, plain.into_bytes())];
+            items.extend(markup.map(|m| (html, m.into_bytes())));
+            self.set_clip(items);
             self.grab_next = self.pages[page].grabbed_after_copy;
         }
         fn page_pastes(&mut self, page: usize) {
@@ -165,7 +278,44 @@ pub mod world {
                 return self.after(5, move |w| w.page_pastes(page));
             }
             if let (Some(text), false) = (self.clip_text(), self.pages[page].view_only) {
-                self.pages[page].write(&text.replace("\r\n", "\n"));
+                let html = self.register("HTML Format");
+                let html = self.clip.iter().find(|(f, _)| *f == html).map(|(_, b)| String::from_utf8_lossy(b).into_owned());
+                let seen = self.clip.iter().map(|(f, b)| (self.names.get(f).cloned().unwrap_or(f.to_string()), b.clone())).collect();
+                self.pasted.push(seen);
+                let p = &mut self.pages[page];
+                let mut text = text.replace("\r\n", "\n");
+                if p.kind != Kind::Drawn {
+                    p.write(&text);
+                } else {
+                    // Google Docs takes the HTML when there is one. Plain text of several lines gets a
+                    // paragraph more, and one that ends in a break two empty lines more.
+                    if let Some(html) = html {
+                        text = pasted_html(&html);
+                    } else if text.ends_with('\n') {
+                        text += "\n\n";
+                    } else if text.contains('\n') {
+                        text += "\n";
+                    }
+                    // The break that ends the highlight stays in the document.
+                    if p.highlighted().ends_with('\n') {
+                        p.highlight.1 -= 1;
+                    }
+                    let (first, gone) = (p.paragraph_at(p.highlight.0), p.highlighted().matches('\n').count());
+                    let look = p.block(first);
+                    if first + 1 < p.blocks.len() {
+                        let to = (first + 1 + gone).min(p.blocks.len());
+                        p.blocks.splice(first + 1..to, std::iter::repeat(look).take(text.matches('\n').count()));
+                    }
+                    let at = p.highlight.0;
+                    p.write(&text);
+                    // In a table cell the pasted text stays highlighted.
+                    if look == Block::Cell {
+                        p.highlight = (at, at + text.len());
+                    }
+                }
+                if let Some(h) = p.reselect_after_paste {
+                    p.highlight = h;
+                }
                 self.clip_taken_until = self.now + self.pages[page].grabbed_after_paste;
             }
         }
@@ -176,8 +326,8 @@ pub mod world {
             match (key, p.kind) {
                 ('C', Kind::Terminal) => self.pages[page].stopped_programs += 1,
                 ('C', _) if !p.highlighted().is_empty() => {
-                    let text = p.highlighted().to_string();
-                    self.after(p.copy_takes, move |w| w.page_copies(page, text));
+                    let (text, span) = (p.text.clone(), p.highlight);
+                    self.after(p.copy_takes, move |w| w.page_copies(page, text, span));
                 }
                 ('V', _) => self.after(p.paste_takes, move |w| w.page_pastes(page)),
                 _ => {}
@@ -348,17 +498,19 @@ pub mod win {
     pub const VK_CONTROL: VIRTUAL_KEY = VIRTUAL_KEY('^');
     pub const VK_C: VIRTUAL_KEY = VIRTUAL_KEY('C');
     pub const VK_V: VIRTUAL_KEY = VIRTUAL_KEY('V');
+    pub const VK_SHIFT: VIRTUAL_KEY = VIRTUAL_KEY('+');
     #[derive(Clone, Copy)]
     pub struct INPUT(pub char, pub bool);
     pub fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
         INPUT(vk.0, up)
     }
     pub unsafe fn SendInput(inputs: &[INPUT], _size: i32) -> u32 {
-        let mut ctrl = false;
+        let (mut ctrl, mut shift) = (false, false);
         for i in inputs {
             match i {
                 INPUT('^', up) => ctrl = !up,
-                INPUT(k, false) if ctrl => desk().ctrl(*k),
+                INPUT('+', up) => shift = !up,
+                INPUT(k, false) if ctrl && !shift => desk().ctrl(*k),
                 _ => {}
             }
         }
@@ -486,6 +638,11 @@ pub mod uia {
     }
 
     include!(concat!(env!("OUT_DIR"), "/uia.rs"));
+
+    /// GSpot's paste over the selection of an ordinary box.
+    pub fn paste_in_a_box(text: &str) -> Result<()> {
+        paste_text(text)
+    }
 
     impl Watcher {
         /// The focus moves to the box of `page`, whose value answers `value`: what GSpot takes for its

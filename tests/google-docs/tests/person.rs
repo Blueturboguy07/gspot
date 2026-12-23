@@ -35,7 +35,7 @@ fn turn() -> MutexGuard<'static, ()> {
 }
 
 fn page(window: isize, kind: Kind, above: &[&'static str], text: &str) -> Page {
-    Page { window, kind, above: above.to_vec(), text: text.into(), highlight: (0, 0), password: false, view_only: false, copy_takes: 30, paste_takes: 40, stopped_programs: 0, waits_for_owner: 0, grabbed_after_copy: 0, grabbed_after_paste: 0, html: None, copy_adds: ("", "") }
+    Page { window, kind, above: above.to_vec(), text: text.into(), highlight: (0, 0), password: false, view_only: false, copy_takes: 30, paste_takes: 40, stopped_programs: 0, waits_for_owner: 0, grabbed_after_copy: 0, grabbed_after_paste: 0, html: None, copy_adds: ("", ""), blocks: vec![], reselect_after_paste: None }
 }
 /// Google Docs keeps its typing box in a frame that has no address.
 fn docs(text: &str) -> Page {
@@ -206,25 +206,34 @@ fn every_address_of_a_google_docs_document_works() {
     }
 }
 
+/// GD1 and A5, for highlights of the story picked with a fixed seed, also ones that are there twice or
+/// start and end in the white space. The person's spaces and line breaks around the words stay as they are, and
+/// each line of an answer with as many lines goes where a line of the highlight was, so the breaks
+/// between them stay too. The two highlights named first start or end with spaces on an otherwise empty
+/// piece of a line.
 #[test]
 fn replace_changes_only_the_highlight_and_keeps_the_spaces_and_line_breaks_around_it() {
     let _t = turn();
-    // Any piece of the story, picked with a fixed seed, also one that is there twice or starts and ends in the white space.
     let cuts: Vec<usize> = (0..=STORY.len()).filter(|i| STORY.is_char_boundary(*i)).collect();
+    let mut wrong: Vec<(usize, String)> = vec![];
     let mut seed: u64 = 20_261_222;
     let mut pick = |n: usize| {
         seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         (seed >> 33) as usize % n
     };
-    let mut done = 0;
-    while done < 150 {
+    // The space that ends a line, with the breaks after it; and the indent of the next line.
+    let well = STORY.find(" \n\nChapter").unwrap();
+    let one = STORY.find(".\n\n  ").unwrap();
+    let mut highlights = vec![(well, well + " \n\nC".len()), (one, one + ".\n\n ".len())];
+    while highlights.len() < 400 {
         let (a, b) = (cuts[pick(cuts.len())], cuts[pick(cuts.len())]);
-        let (a, b) = (a.min(b), a.max(b));
-        let piece = &STORY[a..b];
-        if piece.trim().is_empty() {
-            continue;
+        if !STORY[a.min(b)..a.max(b)].trim().is_empty() {
+            highlights.push((a.min(b), a.max(b)));
         }
-        done += 1;
+    }
+    let done = highlights.len();
+    for (n, &(a, b)) in highlights.iter().enumerate() {
+        let piece = &STORY[a..b];
         let mut p = docs(STORY);
         p.highlight = (a, b);
         new_desk(vec![p]);
@@ -232,15 +241,21 @@ fn replace_changes_only_the_highlight_and_keeps_the_spaces_and_line_breaks_aroun
         let shared = look();
         let out = start(&shared, "humanize", json!({})).unwrap();
         // Models like to add or drop white space at the ends of an answer.
-        let answer = match done % 3 { 0 => answer_for(piece), 1 => format!("\n{} ", answer_for(piece)), _ => format!("{}\n\n", answer_for(piece)) };
-        replace(&shared, &answer, out["original"].as_str().unwrap()).unwrap_or_else(|e| panic!("{piece:?}: {e}"));
+        let answer = match n % 3 { 0 => answer_for(piece), 1 => format!("\n{} ", answer_for(piece)), _ => format!("{}\n\n", answer_for(piece)) };
+        let said = replace(&shared, &answer, out["original"].as_str().unwrap());
         later();
         let core = piece.trim();
         let lead = &piece[..piece.find(core).unwrap()];
         let tail = &piece[lead.len() + core.len()..];
-        assert_eq!(text_of(0), format!("{}{lead}{}{tail}{}", &STORY[..a], answer_for(piece), &STORY[b..]), "highlight {piece:?}");
-        assert_eq!(clipboard(), before, "highlight {piece:?}");
+        let expected = format!("{}{lead}{}{tail}{}", &STORY[..a], answer_for(piece), &STORY[b..]);
+        let got = text_of(0);
+        if said.is_err() || got != expected || clipboard() != before {
+            wrong.push((piece.len(), format!("highlight {piece:?} at {a}: {said:?}\n  became   {got:?}\n  expected {expected:?}")));
+        }
     }
+    wrong.sort();
+    let shown: Vec<&String> = wrong.iter().take(8).map(|(_, w)| w).collect();
+    assert!(wrong.is_empty(), "{} of {done} highlights went wrong. The smallest:\n{shown:#?}", wrong.len());
 }
 
 #[test]
@@ -907,35 +922,36 @@ fn words_inside_one_table_cell_are_replaced_and_nothing_else() {
     }
 }
 
+/// GD1 and GD2: a highlight that starts or ends with line breaks is replaced, and every one of those
+/// breaks stays. (It used to be allowed to refuse these; now the only refusal is for a copy whose plain
+/// text starts with a break that its HTML does not have.)
 #[test]
 fn line_breaks_at_the_edges_of_a_highlight_are_never_swallowed() {
     let _t = turn();
     let text = "Title\n\nFirst line of words.\nSecond line.\n\nEnd";
-    let mut refused = vec![];
     for highlight in ["\nFirst line of words.", "First line of words.\n", "\n\nFirst line of words.\nSecond line.\n\n", "\nSecond line.\n", "First line of words.\nSecond line.\n", "First line of words.\nSecond line.", "of words"] {
-        let markup: String = highlight.trim().split('\n').map(para).collect();
-        new_desk(vec![formatted(text, highlight, &markup)]);
+        new_desk(vec![docs_with(text, highlight)]);
         let before = person_copied(&[("13", b"a phone number")]);
         let shared = look();
         let out = start(&shared, "humanize", json!({})).unwrap();
-        let said = replace(&shared, "  New words.\n", out["original"].as_str().unwrap());
+        assert_eq!(out["replace_blocked"], json!(false), "{highlight:?}: {}", out["replace_note"]);
+        replace(&shared, "  New words.\n", out["original"].as_str().unwrap()).unwrap_or_else(|e| panic!("{highlight:?}: {e}"));
         later();
-        let core = highlight.trim();
-        match said {
-            Ok(()) => assert_eq!(text_of(0), text.replacen(core, "New words.", 1), "{highlight:?}"),
-            Err(why) => {
-                assert!(why.contains("line breaks") && why.contains("Copy"), "{highlight:?}: {why}");
-                assert_eq!(out["replace_note"], json!(why), "{highlight:?}: said before Replace too");
-                assert_eq!((text_of(0).as_str(), pastes()), (text, 0), "{highlight:?}");
-                refused.push(highlight);
-            }
-        }
+        assert_eq!(text_of(0), text.replacen(highlight.trim(), "New words.", 1), "{highlight:?}");
         assert_eq!(clipboard(), before, "{highlight:?}");
     }
-    // Words inside one paragraph, whole paragraphs, and a break behind one paragraph do work.
-    for works in ["of words", "First line of words.\nSecond line.", "First line of words.\n"] {
-        assert!(!refused.contains(&works), "{works:?} was refused");
-    }
+    // The HTML of the copy has no break where its plain text starts with one: nothing is pasted.
+    new_desk(vec![formatted(text, "\nFirst line of words.", &para("First line of words."))]);
+    let before = person_copied(&[("13", b"a phone number")]);
+    let shared = look();
+    let out = start(&shared, "humanize", json!({})).unwrap();
+    let why = out["replace_note"].as_str().unwrap().to_string();
+    assert_eq!(out["replace_blocked"], json!(true));
+    assert!(why.contains("line breaks") && why.contains("Copy"), "{why}");
+    assert_eq!(replace(&shared, "New words.", out["original"].as_str().unwrap()), Err(why));
+    later();
+    assert_eq!((text_of(0).as_str(), pastes()), (text, 0));
+    assert_eq!(clipboard(), before);
 }
 
 #[test]
@@ -1040,20 +1056,46 @@ fn formatting_in_the_highlight_is_announced_before_replace() {
     }
 }
 
-// Was a fault, fixed on 2026-12-23: these are lost by a plain text paste too, and nothing is said.
+/// GD9: what is lost by Replace is said before it is pressed, and only that. A look that is the same
+/// all through stays with the paste (heading, list, color), so it gets no warning; the same looks on a
+/// part of the highlight are lost and are announced. (It used to expect a warning for every one.)
 #[test]
 fn headings_lists_colors_and_raised_text_are_announced_before_replace() {
     let _t = turn();
-    let styled = |style: &str| span(&PLAIN.replace("color:#000000;background-color:transparent;", "").replace("vertical-align:baseline;", ""), "The ") + &span(style, "river");
-    let silent: Vec<&str> = [
-        ("a heading", format!("<h1 dir=\"ltr\">{}</h1>", span(PLAIN, RIVER))),
-        ("a bulleted list", format!("<ul><li dir=\"ltr\" style=\"list-style-type:disc;\">{}</li></ul>", para(RIVER))),
-        ("a numbered list", format!("<ol><li dir=\"ltr\" style=\"list-style-type:decimal;\">{}</li></ol>", para(RIVER))),
-        ("red text", styled("color:#ff0000;")),
-        ("marked text", styled("background-color:#ffff00;")),
-        ("raised text", styled("vertical-align:super;")),
-    ].into_iter().filter(|(_, markup)| !says_lost(&note_for(markup))).map(|(what, _)| what).collect();
-    assert_eq!(silent, Vec::<&str>::new(), "Replace says nothing about these");
+    let plain = PLAIN.replace("color:#000000;background-color:transparent;", "").replace("vertical-align:baseline;", "");
+    let item = |level: u8, words: &str| format!("<li dir=\"ltr\" style=\"list-style-type:disc;\" aria-level=\"{level}\">{}</li>", para(words));
+    let head = |n: u8, words: &str| format!("<h{n} dir=\"ltr\">{}</h{n}>", span(PLAIN, words));
+    let looks = ["color:#ff0000;", "background-color:#ffff00;", "vertical-align:super;", "font-weight:700;", "font-family:Georgia;", "font-size:18pt;"];
+    let mut uniform = vec![
+        ("a heading".to_string(), head(1, RIVER)),
+        ("a bulleted list".to_string(), format!("<ul>{}{}</ul>", item(1, "The river"), item(1, "was high"))),
+        ("a numbered list".to_string(), format!("<ol>{}</ol>", item(1, RIVER))),
+    ];
+    let mut mixed = vec![
+        ("a heading and a paragraph".to_string(), head(1, "The river") + &para("was high")),
+        ("two heading levels".to_string(), head(1, "The river") + &head(2, "was high")),
+        ("a paragraph and a list item".to_string(), para("The river") + &format!("<ul>{}</ul>", item(1, "was high"))),
+        ("two list levels".to_string(), format!("<ul>{}<ul>{}</ul></ul>", item(1, "The river"), item(2, "was high"))),
+    ];
+    for look in looks {
+        let style = format!("{plain}{look}");
+        uniform.push((format!("all {look}"), span(&style, "The ") + &span(&style, "river")));
+        mixed.push((format!("part {look}"), span(&plain, "The ") + &span(&style, "river")));
+    }
+    let silent: Vec<&String> = mixed.iter().filter(|(_, markup)| !says_lost(&note_for(markup))).map(|(what, _)| what).collect();
+    assert_eq!(silent, Vec::<&String>::new(), "Replace says nothing about these, and loses them");
+    let loud: Vec<&String> = uniform.iter().filter(|(_, markup)| !note_for(markup).is_null()).map(|(what, _)| what).collect();
+    assert_eq!(loud, Vec::<&String>::new(), "a look that is the same all through stays, so there is nothing to warn of");
+    // The warning never stops Replace.
+    for (what, markup) in mixed.iter().chain(&uniform) {
+        new_desk(vec![formatted(STORY, RIVER, markup)]);
+        let shared = look();
+        let out = start(&shared, "paraphrase", json!({})).unwrap();
+        assert_eq!(out["replace_blocked"], json!(false), "{what}");
+        replace(&shared, "New words.", out["original"].as_str().unwrap()).unwrap_or_else(|e| panic!("{what}: {e}"));
+        later();
+        assert_eq!(text_of(0), STORY.replace(RIVER, "New words."), "{what}");
+    }
 }
 
 #[test]

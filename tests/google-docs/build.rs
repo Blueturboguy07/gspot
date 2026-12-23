@@ -41,7 +41,7 @@ fn main() {
             // What GSpot takes for the text of a box.
             one("pub fn text(el"),
             one("fn press_ctrl("),
-            take("uia.rs", &uia, "fn open_clipboard(", "pub fn highlighted(", "}"),
+            take("uia.rs", &uia, "fn paste_text(", "pub fn highlighted(", "}"),
         ),
     );
 
