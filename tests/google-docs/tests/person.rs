@@ -2,9 +2,9 @@
 //! GSpot's tools and Replace. Each test looks at what the person can see afterwards: the document,
 //! the other boxes, the clipboard and the message.
 use gspot_google_docs_tests::{
-    commands::{answer_for, replace_range, replace_range_inner, run_feature_inner, AppHandle, HostDoc, HostState, MadeFor, Shared, State},
+    commands::{answer_for, replace_range, replace_range_inner, run_feature_inner, set_settings, AppHandle, Settings, HostDoc, HostState, MadeFor, Shared, State},
     raw::TEXT,
-    uia::Element,
+    uia::{Element, Watcher},
     world::{desk, new_desk, Kind, Page},
 };
 use serde_json::{json, Value};
@@ -35,7 +35,7 @@ fn turn() -> MutexGuard<'static, ()> {
 }
 
 fn page(window: isize, kind: Kind, above: &[&'static str], text: &str) -> Page {
-    Page { window, kind, above: above.to_vec(), text: text.into(), highlight: (0, 0), password: false, view_only: false, copy_takes: 30, paste_takes: 40, stopped_programs: 0, waits_for_owner: 0, grabbed_after_copy: 0, grabbed_after_paste: 0 }
+    Page { window, kind, above: above.to_vec(), text: text.into(), highlight: (0, 0), password: false, view_only: false, copy_takes: 30, paste_takes: 40, stopped_programs: 0, waits_for_owner: 0, grabbed_after_copy: 0, grabbed_after_paste: 0, html: None, copy_adds: ("", "") }
 }
 /// Google Docs keeps its typing box in a frame that has no address.
 fn docs(text: &str) -> Page {
@@ -809,4 +809,315 @@ fn a_tool_runs_only_on_the_box_and_the_words_that_the_panel_saw() {
         assert!(!said.trim().is_empty());
         assert_eq!(desk().asked, [], "{tool} selection changed: nothing is sent");
     }
+}
+
+// --- What a person must experience after the nine Google Docs faults ---------------------------
+
+/// The HTML that Google Docs puts on the clipboard: Windows' header, the mark around the highlight,
+/// and Docs' own wrapper, which is a `<b>` of normal weight.
+fn docs_html(inside: &str) -> String {
+    format!("Version:0.9\r\nStartHTML:0000000105\r\n<html>\r\n<body>\r\n<!--StartFragment--><meta charset='utf-8'><b style=\"font-weight:normal;\" id=\"docs-internal-guid-1a2b3c\">{inside}</b><!--EndFragment-->\r\n</body>\r\n</html>")
+}
+const PLAIN: &str = "font-size:11pt;color:#000000;background-color:transparent;font-weight:400;font-style:normal;text-decoration:none;vertical-align:baseline;";
+fn span(style: &str, words: &str) -> String {
+    format!("<span style=\"{style}\">{words}</span>")
+}
+fn para(words: &str) -> String {
+    format!("<p dir=\"ltr\" style=\"line-height:1.38;margin-top:0pt;\">{}</p>", span(PLAIN, words))
+}
+fn table(cells: &[&str]) -> String {
+    let cells: String = cells.iter().map(|c| format!("<td style=\"border-left:solid #000000 1pt;\">{c}</td>")).collect();
+    format!("<div dir=\"ltr\"><table style=\"border:none;\"><colgroup><col width=\"300\"/></colgroup><tbody><tr>{cells}</tr></tbody></table></div>")
+}
+/// A Google Docs document with `highlight` in it, whose copy carries `markup`.
+fn formatted(text: &str, highlight: &str, markup: &str) -> Page {
+    let mut p = docs_with(text, highlight);
+    p.html = Some(docs_html(markup));
+    p
+}
+fn pastes() -> usize {
+    desk().keys.iter().filter(|k| k.0 == 'V').count()
+}
+
+#[test]
+fn the_typing_box_of_google_docs_is_never_the_document() {
+    let _t = turn();
+    // What the hidden box answers: its label, what was copied last, a placeholder, nothing.
+    for answer in ["Document content", "a phone number that was copied last", "\u{200B}", "", STORY] {
+        new_desk(vec![docs(STORY)]);
+        assert_eq!(Watcher::new().reads(0, answer), Some(String::new()), "the box answered {answer:?}");
+        assert_eq!(desk().keys, [], "looking at a box presses nothing");
+    }
+    // Notepad, Google Sheets and a page that only names Docs are read as they are.
+    for above in [vec!["", ""], vec!["https://docs.google.com/spreadsheets/d/1/edit"], vec!["https://example.com/?q=https://docs.google.com/document/d/1"]] {
+        new_desk(vec![page(2, Kind::Plain, &above, NOTE)]);
+        assert_eq!(Watcher::new().reads(0, "Document content"), Some("Document content".into()), "{above:?}");
+        assert_eq!(Watcher::new().reads(0, NOTE), Some(NOTE.into()), "{above:?}");
+    }
+}
+
+#[test]
+fn a_table_or_a_picture_is_refused_before_anything_is_changed_and_says_why() {
+    let _t = turn();
+    let cell = para(RIVER);
+    let image = "<span><img src=\"https://lh7.googleusercontent.com/x\" width=\"200\" height=\"100\"/></span>";
+    for (what, markup, word) in [
+        ("two cells", table(&[&cell, &para("two")]), "table"),
+        ("a whole table of four cells", table(&["a", "b", "c", "d"]), "table"),
+        ("a paragraph, then a cell", format!("{}{}", para("Before."), table(&[&cell])), "table"),
+        ("a cell, then a paragraph", format!("{}{}", table(&[&cell]), para("After.")), "table"),
+        ("a word, then a cell", format!("{}{}", span(PLAIN, "Before"), table(&[&cell])), "table"),
+        ("a cell, then a word", format!("{}{}", table(&[&cell]), span(PLAIN, "after")), "table"),
+        ("a picture between words", format!("{}{image}{}", span(PLAIN, "The "), span(PLAIN, "river")), "picture"),
+        ("a picture inside one cell", table(&[&format!("{cell}{image}")]), "picture"),
+    ] {
+        for (tool, args) in eight() {
+            new_desk(vec![formatted(STORY, RIVER, &markup)]);
+            let before = person_copied(&[("13", b"a phone number")]);
+            let shared = look();
+            let out = start(&shared, tool, args).unwrap_or_else(|e| panic!("{tool}, {what}: {e}"));
+            // Said before the person presses Replace.
+            let note = out["replace_note"].as_str().unwrap_or_default().to_string();
+            assert!(note.starts_with("Replace would") && note.contains(word) && note.contains("Copy"), "{tool}, {what}: {note:?}");
+            let said = replace(&shared, "New words.", out["original"].as_str().unwrap()).expect_err(what);
+            later();
+            assert_eq!(said, note, "{tool}, {what}");
+            assert_eq!(pastes(), 0, "{tool}, {what}: nothing is pasted");
+            assert_eq!(text_of(0), STORY, "{tool}, {what}");
+            assert_eq!(clipboard(), before, "{tool}, {what}");
+        }
+    }
+}
+
+#[test]
+fn words_inside_one_table_cell_are_replaced_and_nothing_else() {
+    let _t = turn();
+    // Docs adds line breaks to the plain text of a copy from a cell that the highlight does not have.
+    for adds in [("", ""), ("", "\n"), ("\n", ""), ("\n", "\n\n")] {
+        for markup in [table(&[&para(RIVER)]), format!("<meta/>\n{}\n<br />", table(&[&para(RIVER)]))] {
+            let mut p = formatted(STORY, RIVER, &markup);
+            p.copy_adds = adds;
+            new_desk(vec![p]);
+            let shared = look();
+            let out = start(&shared, "paraphrase", json!({})).unwrap();
+            replace(&shared, "\nNew words.\n", out["original"].as_str().unwrap()).unwrap_or_else(|e| panic!("{adds:?}: {e}"));
+            later();
+            assert_eq!(text_of(0), STORY.replace(RIVER, "New words."), "{adds:?}");
+        }
+    }
+}
+
+#[test]
+fn line_breaks_at_the_edges_of_a_highlight_are_never_swallowed() {
+    let _t = turn();
+    let text = "Title\n\nFirst line of words.\nSecond line.\n\nEnd";
+    let mut refused = vec![];
+    for highlight in ["\nFirst line of words.", "First line of words.\n", "\n\nFirst line of words.\nSecond line.\n\n", "\nSecond line.\n", "First line of words.\nSecond line.\n", "First line of words.\nSecond line.", "of words"] {
+        let markup: String = highlight.trim().split('\n').map(para).collect();
+        new_desk(vec![formatted(text, highlight, &markup)]);
+        let before = person_copied(&[("13", b"a phone number")]);
+        let shared = look();
+        let out = start(&shared, "humanize", json!({})).unwrap();
+        let said = replace(&shared, "  New words.\n", out["original"].as_str().unwrap());
+        later();
+        let core = highlight.trim();
+        match said {
+            Ok(()) => assert_eq!(text_of(0), text.replacen(core, "New words.", 1), "{highlight:?}"),
+            Err(why) => {
+                assert!(why.contains("line breaks") && why.contains("Copy"), "{highlight:?}: {why}");
+                assert_eq!(out["replace_note"], json!(why), "{highlight:?}: said before Replace too");
+                assert_eq!((text_of(0).as_str(), pastes()), (text, 0), "{highlight:?}");
+                refused.push(highlight);
+            }
+        }
+        assert_eq!(clipboard(), before, "{highlight:?}");
+    }
+    // Words inside one paragraph, whole paragraphs, and a break behind one paragraph do work.
+    for works in ["of words", "First line of words.\nSecond line.", "First line of words.\n"] {
+        assert!(!refused.contains(&works), "{works:?} was refused");
+    }
+}
+
+#[test]
+fn line_breaks_that_the_copy_adds_are_never_pasted_into_the_document() {
+    let _t = turn();
+    // Google Docs can put a line break into the plain text of a copy that the highlight does not have.
+    for (highlight, adds) in [("was high", ("\n", "")), ("was high", ("\n\n", "\n")), ("The river was high that spring.\nNobody slept well.", ("", "\n"))] {
+        let markup: String = highlight.split('\n').map(para).collect();
+        let mut p = formatted(STORY, highlight, &markup);
+        p.copy_adds = adds;
+        new_desk(vec![p]);
+        let shared = look();
+        let out = start(&shared, "paraphrase", json!({})).unwrap();
+        let said = replace(&shared, "New words.", out["original"].as_str().unwrap());
+        later();
+        match said {
+            Ok(()) => assert_eq!(text_of(0), STORY.replacen(highlight, "New words.", 1), "{highlight:?} {adds:?}"),
+            Err(why) => {
+                assert!(why.contains("line breaks"), "{why}");
+                assert_eq!((text_of(0).as_str(), pastes()), (STORY, 0), "{highlight:?} {adds:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn empty_lines_are_not_added_and_the_persons_own_stay() {
+    let _t = turn();
+    for (highlight, answer, becomes) in [
+        ("The river was high that spring.\nNobody slept well.", "One.\n\n\nTwo.\r\n\r\nThree.", "One.\nTwo.\nThree."),
+        ("Nobody slept well. \n\nChapter two.", "One.\n\nTwo.", "One.\n\nTwo."),
+    ] {
+        let at = STORY.find(highlight).unwrap();
+        new_desk(vec![docs_with(STORY, highlight)]);
+        let shared = look();
+        let out = start(&shared, "paraphrase", json!({})).unwrap();
+        replace(&shared, answer, out["original"].as_str().unwrap()).unwrap();
+        later();
+        assert_eq!(text_of(0), format!("{}{becomes}{}", &STORY[..at], &STORY[at + highlight.len()..]));
+    }
+}
+
+#[test]
+fn an_answer_that_is_the_highlight_again_changes_nothing_and_says_so() {
+    let _t = turn();
+    for answer in [RIVER.to_string(), format!("\n{RIVER}  \n"), RIVER.to_string() + "\r\n"] {
+        new_desk(vec![docs_with(STORY, RIVER)]);
+        let before = person_copied(&[("13", b"a phone number")]);
+        let shared = look();
+        let out = start(&shared, "paraphrase", json!({})).unwrap();
+        let said = replace(&shared, &answer, out["original"].as_str().unwrap()).expect_err("nothing to do");
+        later();
+        assert!(said.contains("nothing to replace"), "{said}");
+        assert_eq!((text_of(0).as_str(), pastes()), (STORY, 0));
+        assert_eq!(clipboard(), before);
+    }
+}
+
+/// What the three tools with a Replace button tell the panel about Replace.
+fn note_for(markup: &str) -> Value {
+    let notes: Vec<Value> = eight().into_iter().take(3).map(|(tool, args)| {
+        new_desk(vec![formatted(STORY, RIVER, markup)]);
+        start(&look(), tool, args).unwrap()["replace_note"].clone()
+    }).collect();
+    assert!(notes.iter().all(|n| n == &notes[0]), "{notes:?}");
+    notes[0].clone()
+}
+fn says_lost(note: &Value) -> bool {
+    note.as_str().is_some_and(|n| n.contains("formatting") && n.contains("lost"))
+}
+
+#[test]
+fn formatting_in_the_highlight_is_announced_before_replace() {
+    let _t = turn();
+    let styled = |style: &str| format!("{}{}", span(PLAIN, "The "), span(&format!("{PLAIN}{style}"), "river"));
+    for (what, markup) in [
+        ("bold", styled("font-weight:700;")),
+        ("bold with a space", styled("font-weight: bold;")),
+        ("heavier bold", styled("font-weight:900;")),
+        ("italic", styled("font-style:italic;")),
+        ("underline", styled("text-decoration:underline;")),
+        ("struck out", styled("text-decoration:line-through;")),
+        ("a link", "<a href=\"https://example.com\">river</a>".to_string()),
+        ("a b tag", "The <B>river</B>".to_string()),
+        ("a strong tag", "<strong>river</strong>".to_string()),
+        ("an i tag", "<i>river</i>".to_string()),
+        ("an em tag", "<em>river</em>".to_string()),
+        ("a u tag", "<u>river</u>".to_string()),
+    ] {
+        let note = note_for(&markup);
+        assert!(says_lost(&note), "{what}: {note:?}");
+        // The warning does not stop Replace.
+        new_desk(vec![formatted(STORY, RIVER, &markup)]);
+        let shared = look();
+        let out = start(&shared, "paraphrase", json!({})).unwrap();
+        replace(&shared, "New words.", out["original"].as_str().unwrap()).unwrap_or_else(|e| panic!("{what}: {e}"));
+        later();
+        assert_eq!(text_of(0), STORY.replace(RIVER, "New words."), "{what}");
+    }
+    for (what, markup) in [("plain Docs words", para(RIVER)), ("two plain paragraphs", format!("{}<br />{}", para("One."), para("Two.")))] {
+        assert_eq!(note_for(&markup), Value::Null, "{what}");
+    }
+}
+
+// PRODUCT FAULT (this test fails): these are lost by a plain text paste too, and nothing is said.
+#[test]
+fn headings_lists_colors_and_raised_text_are_announced_before_replace() {
+    let _t = turn();
+    let styled = |style: &str| span(&PLAIN.replace("color:#000000;background-color:transparent;", "").replace("vertical-align:baseline;", ""), "The ") + &span(style, "river");
+    let silent: Vec<&str> = [
+        ("a heading", format!("<h1 dir=\"ltr\">{}</h1>", span(PLAIN, RIVER))),
+        ("a bulleted list", format!("<ul><li dir=\"ltr\" style=\"list-style-type:disc;\">{}</li></ul>", para(RIVER))),
+        ("a numbered list", format!("<ol><li dir=\"ltr\" style=\"list-style-type:decimal;\">{}</li></ol>", para(RIVER))),
+        ("red text", styled("color:#ff0000;")),
+        ("marked text", styled("background-color:#ffff00;")),
+        ("raised text", styled("vertical-align:super;")),
+    ].into_iter().filter(|(_, markup)| !says_lost(&note_for(markup))).map(|(what, _)| what).collect();
+    assert_eq!(silent, Vec::<&str>::new(), "Replace says nothing about these");
+}
+
+#[test]
+fn an_ordinary_box_gets_no_word_about_replace() {
+    let _t = turn();
+    for (tool, args) in eight() {
+        new_desk(vec![notepad()]);
+        let out = start(&look(), tool, args).unwrap();
+        assert_eq!(out.get("replace_note"), None, "{tool}");
+    }
+}
+
+/// 12,000 characters as they are highlighted, a line break being one of them.
+fn lines() -> String {
+    format!("{}\n", "a".repeat(99)).repeat(120).trim_end().to_string() + "a"
+}
+
+#[test]
+fn twelve_thousand_characters_can_also_be_replaced() {
+    let _t = turn();
+    let fits = "\u{1f600}\u{e9}".repeat(6_000);
+    new_desk(vec![docs_with(&fits, &fits)]);
+    let shared = look();
+    let out = start(&shared, "paraphrase", json!({})).unwrap();
+    replace(&shared, "New words.", out["original"].as_str().unwrap()).unwrap();
+    later();
+    assert_eq!(text_of(0), "New words.");
+}
+
+// PRODUCT FAULT (this test fails): on the Windows clipboard a line break is two characters, and both
+// are counted, so a highlight of 12,000 characters with paragraphs is refused.
+#[test]
+fn twelve_thousand_characters_with_line_breaks_work() {
+    let _t = turn();
+    let fits = lines();
+    assert_eq!(fits.chars().count(), 12_000);
+    new_desk(vec![docs_with(&fits, &fits)]);
+    start(&look(), "paraphrase", json!({})).unwrap();
+}
+
+// --- The panel's side ----------------------------------------------------------------------------
+
+fn settings(dock: &str, rail: &str, provider: &str) -> Settings {
+    let mut s = Settings { dock_side: dock.into(), rail_side: rail.into(), target_language: "Spanish".into(), ..Default::default() };
+    s.llm.provider = provider.into();
+    s
+}
+
+#[test]
+fn the_panel_moves_only_when_the_side_changes() {
+    let _t = turn();
+    new_desk(vec![docs(STORY)]);
+    let shared: Shared = Arc::new(Mutex::new(HostState { settings: settings("left", "right", "publik"), ..Default::default() }));
+    let save = |s: Settings| {
+        set_settings(AppHandle, State(&shared), s).unwrap();
+        std::mem::take(&mut desk().docked)
+    };
+    let none: [&str; 0] = [];
+    assert_eq!(save(settings("left", "right", "publik")), none, "the same settings again");
+    assert_eq!(save(settings("left", "left", "publik")), none, "the icon rail");
+    assert_eq!(save(settings("left", "left", "ollama")), none, "the model");
+    assert_eq!(save(Settings { target_language: "French".into(), ..settings("left", "left", "ollama") }), none, "the language");
+    assert_eq!(save(settings("right", "left", "ollama")), ["right"]);
+    assert_eq!(save(settings("right", "right", "ollama")), none);
+    assert_eq!(save(settings("left", "right", "ollama")), ["left"]);
+    assert_eq!(shared.lock().unwrap().settings.dock_side, "left");
 }

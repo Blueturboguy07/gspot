@@ -43,6 +43,10 @@ pub mod world {
         /// it read the copy, or right after the paste.
         pub grabbed_after_copy: u64,
         pub grabbed_after_paste: u64,
+        /// The "HTML Format" that the page puts on the clipboard with a copy; `None` for a bare one.
+        pub html: Option<String>,
+        /// Line breaks that the page adds to the plain text of a copy, in front and behind.
+        pub copy_adds: (&'static str, &'static str),
     }
 
     impl Page {
@@ -79,6 +83,8 @@ pub mod world {
         pub grab_next: u64,
         /// What GSpot told the panel by itself, as text.
         pub told: Vec<String>,
+        /// Each side that the panel was moved to.
+        pub docked: Vec<String>,
         /// What the tools were given: (tool, text).
         pub asked: Vec<(String, String)>,
         later: Vec<(u64, Later)>,
@@ -148,7 +154,10 @@ pub mod world {
                 return self.after(wait, move |w| w.page_copies(page, text));
             }
             let html = self.register("HTML Format");
-            self.set_clip(vec![(super::raw::TEXT, text.replace('\n', "\r\n").into_bytes()), (html, format!("<p>{text}</p>").into_bytes())]);
+            let (front, back) = self.pages[page].copy_adds;
+            let markup = self.pages[page].html.clone().unwrap_or_else(|| format!("<p>{text}</p>"));
+            let plain = format!("{front}{text}{back}").replace('\n', "\r\n");
+            self.set_clip(vec![(super::raw::TEXT, plain.into_bytes()), (html, markup.into_bytes())]);
             self.grab_next = self.pages[page].grabbed_after_copy;
         }
         fn page_pastes(&mut self, page: usize) {
@@ -359,7 +368,7 @@ pub mod win {
     /// An element above a text box: (page, how far up).
     #[derive(Clone)]
     pub struct Node(pub usize, pub usize);
-    pub struct IUIAutomationValuePattern(String);
+    pub struct IUIAutomationValuePattern(pub(crate) String);
     impl IUIAutomationValuePattern {
         pub unsafe fn CurrentValue(&self) -> Result<String, String> {
             Ok(self.0.clone())
@@ -398,6 +407,7 @@ pub mod uia {
     use super::world::{desk, sleep, Instant};
     use super::{clipboard_win, raw};
     use anyhow::{anyhow, Result};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -415,12 +425,28 @@ pub mod uia {
     pub struct Inner {
         el: Node,
         top: isize,
+        /// The typing box, as `text` sees it: what its value answers.
+        vp: Option<IUIAutomationValuePattern>,
+        last_text: Mutex<String>,
+        google_docs: AtomicBool,
+    }
+    /// No box here has a text pattern.
+    pub struct Range;
+    #[allow(non_snake_case)]
+    impl Range {
+        pub unsafe fn GetText(&self, _max: i32) -> std::result::Result<String, String> {
+            Err("no text pattern".into())
+        }
     }
     #[derive(Clone)]
     pub struct Element(Arc<Inner>);
     impl Element {
         pub fn of(page: usize) -> Element {
-            Element(Arc::new(Inner { el: Node(page, 0), top: desk().pages[page].window }))
+            Element::answering(page, None)
+        }
+        fn answering(page: usize, value: Option<&str>) -> Element {
+            let top = desk().pages[page].window;
+            Element(Arc::new(Inner { el: Node(page, 0), top, vp: value.map(|v| IUIAutomationValuePattern(v.into())), last_text: Mutex::new(String::new()), google_docs: AtomicBool::new(false) }))
         }
         pub fn page(&self) -> usize {
             self.0.el.0
@@ -428,6 +454,10 @@ pub mod uia {
         pub fn same_as(&self, other: &Element) -> bool {
             self.page() == other.page()
         }
+        fn doc_range(&self) -> Option<Range> {
+            None
+        }
+        fn detect_mode(&self, _text: &str) {}
     }
     fn foreground() -> isize {
         let d = desk();
@@ -456,6 +486,16 @@ pub mod uia {
     }
 
     include!(concat!(env!("OUT_DIR"), "/uia.rs"));
+
+    impl Watcher {
+        /// The focus moves to the box of `page`, whose value answers `value`: what GSpot takes for its
+        /// text. The two calls are the ones that `focused_editable` and the host make.
+        pub fn reads(&self, page: usize, value: &str) -> Option<String> {
+            let el = Element::answering(page, Some(value));
+            el.0.google_docs.store(self.in_google_docs(&el), Ordering::Relaxed);
+            text(&el)
+        }
+    }
 }
 
 pub mod apply {
@@ -520,10 +560,14 @@ pub mod commands {
         pub selected_text: String,
         pub active: bool,
     }
-    #[derive(Clone, Default)]
-    pub struct LlmConfig;
-    #[derive(Clone, Default)]
+    #[derive(Clone, Default, Serialize)]
+    pub struct LlmConfig {
+        pub provider: String,
+    }
+    #[derive(Clone, Default, Serialize)]
     pub struct Settings {
+        pub dock_side: String,
+        pub rail_side: String,
         pub llm: LlmConfig,
         pub search: (),
         pub target_language: String,
@@ -544,10 +588,15 @@ pub mod commands {
             }
         }
     }
+    impl HostState {
+        fn visible_alerts(&self) -> Vec<()> {
+            self.alerts.clone()
+        }
+    }
     pub type Shared = Arc<Mutex<HostState>>;
 
     fn effective_llm(_: &Settings) -> Result<LlmConfig, String> {
-        Ok(LlmConfig)
+        Ok(LlmConfig::default())
     }
     async fn spot_check_inner(_: &AppHandle, _: &Shared, _: Option<&LlmConfig>, _: &Value) -> Result<Value, String> {
         Ok(json!({"checked": 0}))
@@ -606,7 +655,13 @@ pub mod commands {
 
     include!(concat!(env!("OUT_DIR"), "/commands.rs"));
 }
+pub mod overlay {
+    pub fn dock_panel(_: &super::commands::AppHandle, side: &str) {
+        super::world::desk().docked.push(side.into());
+    }
+}
 pub mod publik {
+    pub fn sync_choice(_: &str, _: &str) {}
     pub fn search_credential(_: &super::commands::Settings) -> Option<()> { None }
 }
 pub mod aiphrases {

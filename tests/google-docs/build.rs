@@ -27,7 +27,7 @@ fn main() {
         fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())).replace("\r\n", "\n")
     };
     let write = |name: &str, text: String| {
-        let text = text.replace("#[cfg(windows)]", "#[cfg(all())]").replace("#[cfg(not(windows))]", "#[cfg(any())]");
+        let text = text.replace("#[cfg(windows)]", "#[cfg(all())]").replace("#[cfg(not(windows))]", "#[cfg(any())]").replace("cfg!(not(windows))", "false").replace("cfg!(windows)", "true");
         fs::write(Path::new(&out).join(name), text).unwrap();
     };
 
@@ -36,8 +36,10 @@ fn main() {
     write(
         "uia.rs",
         format!(
-            "impl Watcher {{\n{}}}\n\n{}{}",
+            "impl Watcher {{\n{}}}\n\n{}{}{}",
             take("uia.rs", &uia, "    fn in_google_docs(", "    fn in_google_docs(", "    }"),
+            // What GSpot takes for the text of a box.
+            one("pub fn text(el"),
             one("fn press_ctrl("),
             take("uia.rs", &uia, "fn open_clipboard(", "pub fn highlighted(", "}"),
         ),
@@ -58,6 +60,7 @@ fn main() {
             one("fn resolve_text("),
             one("fn read_highlighted("),
             one("pub async fn run_feature_inner("),
+            one("pub fn set_settings(").lines().filter(|l| !l.starts_with("#[tauri::command")).map(|l| format!("{l}\n")).collect(),
         ]
         .concat(),
     );

@@ -29,9 +29,11 @@ const EIGHT = [
   { tool: "AI Detector", start: "Check this text", feature: "detector" },
   { tool: "Plagiarism", start: "Check this text", feature: "plagiarism" },
 ] as const;
-/** The same in Google Docs, where Explain It says that it works on the highlight. */
-const IN_DOCS = EIGHT.map((e) => (e.tool === "Explain It" ? { ...e, start: "Explain highlighted text" } : e));
-const REWRITERS = EIGHT.slice(0, 3);
+/** The same in Google Docs, where Explain It and Translate say that they work on the highlight. */
+const IN_DOCS = EIGHT.map((e) => (e.tool === "Explain It" ? { ...e, start: "Explain highlighted text" } : e.tool === "Translate" ? { ...e, start: "Translate highlighted text" } : e));
+/** The three tools with a Replace button: as they start in Google Docs, and as they start in Notepad. */
+const REWRITERS = IN_DOCS.slice(0, 3);
+const NOTEPAD_REWRITERS = EIGHT.slice(0, 3);
 
 interface Box { id: string; app: string; docs: boolean; /** Google Docs only. */ page: { before: string; highlight: string; after: string }; /** Ordinary boxes. */ text: string; selection: [number, number] }
 
@@ -48,6 +50,10 @@ class Desktop {
   runs: { feature: string; text: string }[] = [];
   held: (() => void)[] = [];
   hold = false;
+  /** What the host says Replace will lose or refuse, read from the formatting of the highlight. */
+  note: string | null = null;
+  /** The host refuses the next Replace with this sentence and changes nothing. */
+  refusal: string | null = null;
   settings: Record<string, unknown> = {
     llm: { provider: "publik", base_url: "", api_key: "", model: "m" }, dock_side: "left", rail_side: "right", user_name: "Ann Lee", search: { brave_key: "" },
     custom_voices: [], custom_audiences: [], dismissed: [], target_language: "Spanish", citation_style: "MLA", show_gbutton: true, show_underlines: true,
@@ -95,12 +101,13 @@ class Desktop {
       idioms: [], terms: [], changes: [], tones: [{ name: "Calm", confidence: 0.6 }], remember: [], ask: [], audience: "", authenticity: 80, ai_likelihood: 20, reasons: [], most_ai_sentence: "",
       signals: { burstiness: 0.5, avg_sentence_len: 12, ai_phrases_per_100w: 0, human_markers: 1 }, method: "a test", overall_pct: 10, queries: ["q"], words: 20,
       sources: feature === "plagiarism" ? [{ url: "https://example.com", title: said, site: "example.com", matched_words: 3, matched_pct: 10, snippet: "", citations: { APA: "", MLA: "" } }] : [],
-      used_selection: selection, ...(original === undefined ? {} : { original }),
+      used_selection: selection, ...(original === undefined ? {} : { original, replace_note: this.note }),
     };
   }
 
   private replace(a: { start: number; end: number; text: string; source?: string | null }) {
     const b = this.front;
+    if (this.refusal !== null) throw this.refusal;
     if (a.source != null) {
       if (!b.docs || b.page.highlight !== a.source) throw "The highlighted text is not the text that this answer is for. Highlight that text again, then press Replace.";
       b.page = { before: b.page.before + a.text, highlight: "", after: b.page.after };
@@ -315,7 +322,7 @@ describe("Google Docs on Windows: Replace", () => {
     expect(toast()).not.toMatch(/^Replaced/);
   });
 
-  it.each(REWRITERS)("$tool: an answer for Notepad never goes over the highlight in Google Docs", async ({ tool, start }) => {
+  it.each(NOTEPAD_REWRITERS)("$tool: an answer for Notepad never goes over the highlight in Google Docs", async ({ tool, start }) => {
     await openPanel(notepad(NOTE));
     await open(tool);
     await press(start);
@@ -338,7 +345,7 @@ describe("Google Docs on Windows: Replace", () => {
 });
 
 describe("two apps with the same words, and another app's tone", () => {
-  it.each(REWRITERS)("$tool: an answer for one app never goes into another app with the same words", async ({ tool, start }) => {
+  it.each(NOTEPAD_REWRITERS)("$tool: an answer for one app never goes into another app with the same words", async ({ tool, start }) => {
     await openPanel(notepad(NOTE));
     await open(tool);
     await press(start);
@@ -479,5 +486,218 @@ describe("the Mac stays as it was", () => {
     await press("Replace");
     expect(desk.front.text).toBe(answerFor("humanize", NOTE));
     expect(toast()).toBe("Replaced");
+  });
+});
+
+// --- What a person must experience after the nine Google Docs faults ----------------------------
+
+/** The panel folds (a click in the page) and the person opens it again with the tab or the G button. */
+const foldAndReopen = async () => { await act(async () => { await desk.emit("panel://view", { view: "review" }); }); await settle(10); };
+/** The text of the answer box, or "" when no answer is on the screen. */
+const answerBox = () => screen.querySelector(".result-box")?.textContent ?? "";
+const replaceButton = () => buttons().find((b) => /^Replace (selection|text)$/.test(b.textContent!.trim()));
+
+describe("Translate says what it will translate", () => {
+  const labels = () => buttons().map((b) => b.textContent!.trim()).filter((t) => t.startsWith("Translate ") && t !== "Translate");
+
+  it("Google Docs: only the highlighted text; Notepad: all of it; and back", async () => {
+    await openPanel(googleDoc(FIRST));
+    await open("Translate");
+    expect(labels()).toEqual(["Translate highlighted text"]);
+    await clickInto(notepad(NOTE));
+    expect(labels()).toEqual(["Translate all"]);
+    await clickInto(googleDoc(SECOND));
+    expect(labels()).toEqual(["Translate highlighted text"]);
+  });
+
+  it("Notepad with selected words offers the selection, and all of it", async () => {
+    const at = NOTE.indexOf("supplier");
+    await openPanel({ ...notepad(NOTE), selection: [at, at + 8] });
+    await open("Translate");
+    expect(labels()).toEqual(["Translate selection", "Translate all"]);
+  });
+
+  it("the Mac keeps Translate all, also in an empty box", async () => {
+    await openPanel(notepad(""), MAC);
+    await open("Translate");
+    expect(labels()).toEqual(["Translate all"]);
+  });
+});
+
+describe("the panel says before Replace that formatting is lost", () => {
+  const LOST = "Replace pastes plain text, so bold, links and other formatting in the highlight will be lost.";
+
+  it.each(REWRITERS)("$tool: the sentence is there with the answer, before the person presses Replace", async ({ tool, start }) => {
+    await openPanel(googleDoc(FIRST));
+    desk.note = LOST;
+    await open(tool);
+    expect(shown()).not.toContain(LOST);
+    await press(start);
+    expect(replaceButton()).toBeDefined();
+    expect(shown()).toContain(LOST);
+    // It stands above the button, so it is read first.
+    expect(shown().indexOf(LOST)).toBeLessThan(shown().indexOf(replaceButton()!.textContent!));
+    expect(pageText(desk.front)).toBe(`Chapter one.\n\n${FIRST}\n\nChapter two.`);
+  });
+
+  it.each(REWRITERS)("$tool: a highlight without formatting gets no warning, also after one that had some", async ({ tool, start }) => {
+    await openPanel(googleDoc(FIRST));
+    desk.note = LOST;
+    await open(tool);
+    await press(start);
+    await press("Back");
+    desk.note = null;
+    desk.front.page.highlight = SECOND;
+    await press(start);
+    expect(replaceButton()).toBeDefined();
+    expect(shown()).not.toContain("formatting");
+  });
+
+  it.each(NOTEPAD_REWRITERS)("$tool: Notepad never gets the warning", async ({ tool, start }) => {
+    await openPanel(notepad(NOTE));
+    desk.note = LOST;
+    await open(tool);
+    await press(start);
+    expect(replaceButton()).toBeDefined();
+    expect(shown()).not.toContain("formatting");
+  });
+});
+
+describe("an answer on the screen is still there when the panel folds and opens again", () => {
+  it.each(IN_DOCS)("Google Docs, $tool: folded and opened three times", async ({ tool, start, feature }) => {
+    await openPanel(googleDoc(FIRST));
+    await open(tool);
+    await press(start);
+    for (let i = 0; i < 3; i++) {
+      await foldAndReopen();
+      await settle(9_000);
+      expect(shown()).toContain(answerFor(feature, FIRST));
+    }
+    expect(desk.copies).toEqual([FIRST]);
+    expect(desk.runs).toHaveLength(1);
+  });
+
+  it.each(IN_DOCS)("Google Docs, $tool: folded and opened while the run is still on its way", async ({ tool, start, feature }) => {
+    await openPanel(googleDoc(FIRST));
+    desk.hold = true;
+    await open(tool);
+    await press(start);
+    await foldAndReopen();
+    await answerArrives();
+    expect(shown()).toContain(answerFor(feature, FIRST));
+    expect(desk.copies).toEqual([FIRST]);
+    expect(desk.runs).toHaveLength(1);
+  });
+
+  it.each(EIGHT.filter((e) => e.tool !== "Tone Detector"))("Notepad, $tool: the answer stays", async ({ tool, start, feature }) => {
+    await openPanel(notepad(NOTE));
+    await open(tool);
+    await press(start);
+    await foldAndReopen();
+    expect(shown()).toContain(answerFor(feature, NOTE));
+    expect(desk.runs).toHaveLength(1);
+  });
+
+  it.each(REWRITERS)("$tool: Replace still works after the panel was folded", async ({ tool, start, feature }) => {
+    await openPanel(googleDoc(FIRST));
+    await open(tool);
+    await press(start);
+    await foldAndReopen();
+    await press("Replace");
+    expect(pageText(desk.front)).toBe(`Chapter one.\n\n${answerFor(feature, FIRST)}\n\nChapter two.`);
+  });
+
+  it("the person looked into Notepad and came back to Google Docs before folding", async () => {
+    await openPanel(googleDoc(FIRST));
+    await open("Paraphraser");
+    await press("Simple");
+    await clickInto(notepad(NOTE));
+    await clickInto(googleDoc(FIRST));
+    await foldAndReopen();
+    expect(answerBox()).toBe(answerFor("paraphrase", FIRST));
+  });
+
+  // PRODUCT FAULT (this test fails): the answer stays on the screen when the person clicks in another
+  // box (to paste it there with Copy, for one), and folding and opening then throws it away.
+  it("the person clicked into Notepad with the answer on the screen, then folded and opened", async () => {
+    await openPanel(googleDoc(FIRST));
+    await open("Paraphraser");
+    await press("Simple");
+    await clickInto(notepad(NOTE));
+    expect(answerBox()).toBe(answerFor("paraphrase", FIRST));
+    await foldAndReopen();
+    expect(answerBox()).toBe(answerFor("paraphrase", FIRST));
+  });
+
+  // PRODUCT FAULT (this test fails): AI Chat's replies are gone after the panel folds and opens.
+  it("an AI Chat reply is still there", async () => {
+    await openPanel(googleDoc(FIRST));
+    await open("AI Chat");
+    await press("Summarize this page");
+    expect(shown()).toContain("Summarize this page.");
+    await foldAndReopen();
+    expect(shown()).toContain("Summarize this page.");
+  });
+
+  it("with no answer on the screen, opening shows the suggestions as before", async () => {
+    await openPanel(googleDoc(FIRST));
+    await open("Paraphraser");
+    await foldAndReopen();
+    expect(buttons().map((b) => b.textContent)).not.toContain("Simple");
+    await open("Paraphraser");
+    await press("Simple");
+    await press("Back");
+    await foldAndReopen();
+    expect(buttons().map((b) => b.textContent)).not.toContain("Simple");
+  });
+});
+
+describe("when Replace could not do anything, the panel says why", () => {
+  const REASONS = [
+    "Replace would delete the picture in this highlight, so highlight only text and start the tool again, or press Copy and paste it yourself.",
+    "Replace would break the table, so highlight text inside one cell and start the tool again, or press Copy and paste it yourself.",
+    "This document did not take the new text. Check that you can edit it, and that it is not in Viewing mode.",
+    "Another program is using the clipboard. Try again.",
+  ];
+
+  it.each(REASONS)("the whole sentence of the host, long enough to read it: %s", async (reason) => {
+    await openPanel(googleDoc(FIRST));
+    await open("Paraphraser");
+    await press("Simple");
+    desk.refusal = reason;
+    await press("Replace");
+    expect(toast()).toBe(reason);
+    expect(pageText(desk.front)).toBe(`Chapter one.\n\n${FIRST}\n\nChapter two.`);
+    // A slow reader: 25 characters a second.
+    await settle(reason.length * 40 - 100);
+    expect(toast()).toBe(reason);
+    await settle(60_000);
+    expect(toast()).toBe("");
+    // The answer is still there for Copy.
+    expect(answerBox()).toBe(answerFor("paraphrase", FIRST));
+  });
+
+  it.each(REWRITERS)("$tool: GSpot is not in the document any more", async ({ tool, start }) => {
+    await openPanel(googleDoc(FIRST));
+    await open(tool);
+    await press(start);
+    await act(async () => { await desk.emit("host://document", desk.doc(false)); });
+    await settle(10);
+    await press("Replace");
+    expect(toast()).toMatch(/Nothing changed.*not in your document.*Click in it/);
+    expect(pageText(desk.front)).toBe(`Chapter one.\n\n${FIRST}\n\nChapter two.`);
+  });
+
+  it("a second Replace says why again, also right after the first", async () => {
+    await openPanel(googleDoc(FIRST));
+    await open("Paraphraser");
+    await press("Simple");
+    desk.refusal = REASONS[3]!;
+    await press("Replace");
+    await settle(2_000);
+    desk.refusal = REASONS[2]!;
+    await press("Replace");
+    await settle(2_000);
+    expect(toast()).toBe(REASONS[2]);
   });
 });
