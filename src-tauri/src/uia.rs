@@ -1070,3 +1070,67 @@ fn ladder(el: &Element, loc: usize, len: usize, replacement: &str, before: &str)
     }
     Err(anyhow!("This app did not accept the replacement. Try editing it directly."))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn utf16(s: &str) -> Vec<u8> {
+        s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()
+    }
+
+    /// The real clipboard of this computer: what the person copied is there again after GSpot used it.
+    /// One test for all cases, because there is one clipboard.
+    #[test]
+    fn the_clipboard_is_put_back_as_it_was() {
+        const CF_DIB: u32 = 8;
+        const CF_UNICODETEXT: u32 = 13;
+        let html = raw::register_format("HTML Format").unwrap().get();
+        let own = raw::register_format("GSpot test format").unwrap().get();
+        // A 1x1 picture: the 40-byte header and one pixel.
+        let mut dib = vec![0u8; 44];
+        (dib[0], dib[4], dib[8], dib[12], dib[14], dib[40]) = (40, 1, 1, 1, 32, 200);
+        let cases: Vec<(&str, Vec<(u32, Vec<u8>)>)> = vec![
+            ("nothing", vec![]),
+            ("text", vec![(CF_UNICODETEXT, utf16("a phone number, \u{e9} \u{1f600}"))]),
+            ("formatted text", vec![(CF_UNICODETEXT, utf16("Total")), (html, b"<b>Total</b>\0".to_vec()), (own, vec![7; 5000])]),
+            ("a picture", vec![(CF_DIB, dib)]),
+        ];
+        for (what, items) in cases {
+            {
+                let _open = open_clipboard().expect("the clipboard opens");
+                raw::empty().unwrap();
+                for (f, data) in &items {
+                    raw::set_without_clear(*f, data).unwrap_or_else(|e| panic!("{what}: {e}"));
+                }
+            }
+            let saved = SavedClipboard::take().unwrap_or_else(|| panic!("{what}: GSpot refused"));
+            {
+                // What Google Docs does on Ctrl+C.
+                let _open = open_clipboard().expect("the clipboard opens");
+                raw::set_string("the highlighted text").unwrap();
+            }
+            drop(saved);
+            let _open = open_clipboard().expect("the clipboard opens");
+            for f in [CF_UNICODETEXT, html, own, CF_DIB] {
+                let mut now = Vec::new();
+                let is_there = raw::get_vec(f, &mut now).is_ok();
+                match items.iter().find(|(g, _)| *g == f) {
+                    // Windows may answer a few bytes more than were put in.
+                    Some((_, data)) => assert!(is_there && now.starts_with(data), "{what}: format {f} is not what it was"),
+                    None => assert!(!is_there, "{what}: format {f} was not there before"),
+                }
+            }
+        }
+
+        // A mail attachment: only the mail program can put it back, so GSpot leaves the clipboard alone.
+        let attachment = raw::register_format("FileGroupDescriptorW").unwrap().get();
+        {
+            let _open = open_clipboard().expect("the clipboard opens");
+            raw::empty().unwrap();
+            raw::set_without_clear(attachment, b"report.pdf\0").unwrap();
+        }
+        assert!(SavedClipboard::take().is_none());
+        assert!(raw::is_format_avail(attachment));
+    }
+}

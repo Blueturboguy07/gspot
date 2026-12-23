@@ -367,4 +367,81 @@ mod tests {
         assert!(!preserves_sentences(orig, "", true));
         assert!(preserves_sentences("Just one sentence.", "Only one sentence.", false));
     }
+
+    /// A model (and a search) on this computer. It writes down everything that it is sent and answers any tool.
+    fn local_model() -> (LlmConfig, std::sync::Arc<std::sync::Mutex<String>>) {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}/v1", server.server_addr().to_ip().unwrap());
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let log = heard.clone();
+        std::thread::spawn(move || {
+            for mut req in server.incoming_requests() {
+                let mut body = String::new();
+                let _ = req.as_reader().read_to_string(&mut body);
+                let body: Value = serde_json::from_str(&body).unwrap_or_default();
+                let user = body["messages"].as_array().and_then(|m| m.last()).and_then(|m| m["content"].as_str()).unwrap_or("").to_string();
+                log.lock().unwrap().push_str(&user);
+                let text = user.split_once("TEXT:\n").map(|t| t.1).unwrap_or("");
+                let answer = json!({"rewritten": text, "translation": text, "summary": "s", "explanation": "e", "tones": [{"name": "Calm", "confidence": 0.5}], "ai_likelihood": 10});
+                let reply = json!({"choices": [{"message": {"content": answer.to_string()}}], "results": []});
+                let _ = req.respond(tiny_http::Response::from_string(reply.to_string()));
+            }
+        });
+        (LlmConfig { provider: crate::settings::Provider::OpenAI, base_url, api_key: "test".into(), model: "test".into() }, heard)
+    }
+
+    /// 12,000 characters, the most that a person may highlight in Google Docs on Windows: 200 numbered sentences.
+    fn longest_highlight() -> String {
+        let t: String = (0..200).map(|i| format!("Line {i:03} says that the ferry to the island left on time today.{}", if i % 8 == 7 { "\n" } else { " " })).collect();
+        let t: String = t.chars().take(11_999).collect::<String>() + ".";
+        assert_eq!(t.chars().count(), 12_000);
+        t
+    }
+
+    async fn unheard(tool: &str) -> Vec<String> {
+        let (cfg, heard) = local_model();
+        let text = longest_highlight();
+        match tool {
+            "Paraphraser" => paraphrase(&cfg, &text, "Simple").await,
+            "Humanizer" => humanize(&cfg, &text, "The Naturalist", "plain").await,
+            "Translate" => translate(&cfg, &text, "Spanish").await,
+            "Explain It" => explain(&cfg, &text, false).await,
+            "Tone insights" => tone(&cfg, &text).await,
+            "Reader Reactions" => reader_reactions(&cfg, &text, "Teammates", "peers").await,
+            "AI Detector" => detector::detect(&cfg, &text).await,
+            _ => unreachable!(),
+        }
+        .unwrap();
+        let heard = heard.lock().unwrap();
+        (0..200).map(|i| format!("Line {i:03} ")).filter(|line| text.contains(line) && !heard.contains(line)).collect()
+    }
+
+    macro_rules! reads_all_of_the_longest_highlight {
+        ($($test:ident: $tool:literal,)*) => {$(
+            #[tokio::test]
+            async fn $test() {
+                let missing = unheard($tool).await;
+                assert!(missing.is_empty(), "{} never saw {} lines of the highlight, from {:?} on", $tool, missing.len(), missing.first());
+            }
+        )*};
+    }
+    reads_all_of_the_longest_highlight! {
+        paraphraser_reads_all_of_the_longest_highlight: "Paraphraser",
+        humanizer_reads_all_of_the_longest_highlight: "Humanizer",
+        translate_reads_all_of_the_longest_highlight: "Translate",
+        explain_it_reads_all_of_the_longest_highlight: "Explain It",
+        tone_insights_reads_all_of_the_longest_highlight: "Tone insights",
+        reader_reactions_reads_all_of_the_longest_highlight: "Reader Reactions",
+        ai_detector_reads_all_of_the_longest_highlight: "AI Detector",
+    }
+
+    #[tokio::test]
+    async fn plagiarism_checks_all_words_of_the_longest_highlight() {
+        let (cfg, _) = local_model();
+        let publik = crate::publik::Credential { key: "test".into(), base_url: cfg.base_url, install_id: String::new(), claim_url: String::new(), model: String::new() };
+        let text = longest_highlight();
+        let out = plagiarism::check(&Default::default(), Some(&publik), &text).await.unwrap();
+        let words = text.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count() as u64;
+        assert_eq!((out["words"].as_u64(), &out["search_via"]), (Some(words), &json!("publik")));
+    }
 }

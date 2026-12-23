@@ -1,0 +1,437 @@
+// @vitest-environment jsdom
+// The panel, used by hand next to Google Docs and next to ordinary text boxes. The person clicks
+// what is on the screen; the host is a stand-in that keeps to the contract of `lib/ipc.ts`:
+// Google Docs answers no text, so on Windows a tool that is sent no `text` there makes the host
+// press Ctrl+C. The stand-in counts those presses and keeps a real page, so that each test looks at
+// what happened to the document of the person and not at how the panel works inside.
+import { act } from "react";
+import type { Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AppState, Doc } from "../lib/types";
+
+const WINDOWS = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
+const MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)";
+
+const NOTE = "Last week we met the new supplier and we agreed on a price that works for both of us.";
+const FIRST = "The river was high that spring, and nobody in the village slept well.";
+const SECOND = "My grandmother kept a bag packed next to the door until May.";
+
+const TOOLS = ["paraphrase", "humanize", "translate", "explain", "tone", "reactions", "detector", "plagiarism"];
+
+/** Every tool: where it is in the rail, what the person presses to start it, and its name for the host. */
+const EIGHT = [
+  { tool: "Paraphraser", start: "Professional", feature: "paraphrase" },
+  { tool: "Humanizer", start: "The Naturalist", feature: "humanize" },
+  { tool: "Translate", start: "Translate all", feature: "translate" },
+  { tool: "Explain It", start: "Explain the whole page", feature: "explain" },
+  { tool: "Tone Detector", start: "Check highlighted text", feature: "tone" },
+  { tool: "Reader Reactions", start: "Predict reactions", feature: "reactions" },
+  { tool: "AI Detector", start: "Check this text", feature: "detector" },
+  { tool: "Plagiarism", start: "Check this text", feature: "plagiarism" },
+] as const;
+const REWRITERS = EIGHT.slice(0, 3);
+
+interface Box { id: string; app: string; docs: boolean; /** Google Docs only. */ page: { before: string; highlight: string; after: string }; /** Ordinary boxes. */ text: string; selection: [number, number] }
+
+const googleDoc = (highlight: string, before = "Chapter one.\n\n", after = "\n\nChapter two."): Box => ({ id: "docs", app: "Microsoft Edge", docs: true, page: { before, highlight, after }, text: "", selection: [0, 0] });
+const notepad = (text: string, id = "notepad"): Box => ({ id, app: "Notepad", docs: false, page: { before: "", highlight: "", after: "" }, text, selection: [0, 0] });
+const pageText = (b: Box) => (b.docs ? b.page.before + b.page.highlight + b.page.after : b.text);
+
+const answerFor = (feature: string, text: string) => `${feature} answer for [${text}]`;
+
+class Desktop {
+  front: Box;
+  /** What Ctrl+C read, one entry for each press. */
+  copies: string[] = [];
+  runs: { feature: string; text: string }[] = [];
+  held: (() => void)[] = [];
+  hold = false;
+  settings: Record<string, unknown> = {
+    llm: { provider: "publik", base_url: "", api_key: "", model: "m" }, dock_side: "left", rail_side: "right", user_name: "Ann Lee", search: { brave_key: "" },
+    custom_voices: [], custom_audiences: [], dismissed: [], target_language: "Spanish", citation_style: "MLA", show_gbutton: true, show_underlines: true,
+    onboarded: true, auto_spot_check: true, keep_panel_open: false, publik: { disclosure_version: 1, first_run_owed: false }, skip_apps: [],
+  };
+  emit: (event: string, payload: unknown) => Promise<void> = async () => {};
+  constructor(first: Box, private windows: boolean) { this.front = first; }
+
+  doc(active = true): Doc {
+    const b = this.front;
+    const frame = { x: 0, y: 0, w: 600, h: 400 };
+    return { id: b.id, app_name: b.app, bundle_id: b.docs ? "msedge.exe" : "notepad.exe", pid: 7, role: "Edit", text: b.text, sel_start: b.selection[0], sel_end: b.selection[1],
+      selected_text: b.text.slice(...b.selection), frame, visible: frame, version: 1, active, truncated: false };
+  }
+  state(): AppState {
+    return { doc: this.doc(), alerts: [], history: [], score: null, initials: "AL", spot_running: false, settings: this.settings, publik: { notice: null },
+      status: { trusted: true, frontmost: this.front.app, frontmost_bid: "", skipped: false, skip_built_in: false, has_doc: true, linting: false } } as unknown as AppState;
+  }
+
+  async invoke(cmd: string, args: any): Promise<unknown> {
+    if (cmd === "get_state") return this.state();
+    if (cmd === "get_settings") return this.settings;
+    if (cmd === "run_feature") return this.run(args.name, args.args ?? {});
+    if (cmd === "replace_range") return this.replace(args);
+    return null;
+  }
+
+  private async run(feature: string, args: any): Promise<unknown> {
+    if (!TOOLS.includes(feature)) return { phrases: [], words: 0, too_short: true };
+    const b = this.front;
+    let text: string; let original: string | undefined; let selection = false;
+    if (typeof args.text === "string") text = args.text;
+    else if (b.docs && this.windows) {
+      this.copies.push(b.page.highlight);
+      if (!b.page.highlight.trim()) throw "GSpot sees no text here. Highlight your text first.";
+      if ([...b.page.highlight].length > 12_000) throw "The highlighted text is too long. Highlight 12,000 characters or fewer.";
+      text = original = b.page.highlight; selection = true;
+    } else if (!args.whole && b.selection[1] > b.selection[0]) { text = b.text.slice(...b.selection); selection = true; }
+    else text = b.text;
+    this.runs.push({ feature, text });
+    if (this.hold) await new Promise<void>((done) => this.held.push(done));
+    const said = answerFor(feature, text);
+    return {
+      rewritten: said, translation: said, explanation: said, summary: feature === "paraphrase" ? "Here you are." : said, verdict: said, voice: "a voice", style: "", detected_language: "English",
+      idioms: [], terms: [], changes: [], tones: [{ name: "Calm", confidence: 0.6 }], remember: [], ask: [], audience: "", authenticity: 80, ai_likelihood: 20, reasons: [], most_ai_sentence: "",
+      signals: { burstiness: 0.5, avg_sentence_len: 12, ai_phrases_per_100w: 0, human_markers: 1 }, method: "a test", overall_pct: 10, queries: ["q"], words: 20,
+      sources: feature === "plagiarism" ? [{ url: "https://example.com", title: said, site: "example.com", matched_words: 3, matched_pct: 10, snippet: "", citations: { APA: "", MLA: "" } }] : [],
+      used_selection: selection, ...(original === undefined ? {} : { original }),
+    };
+  }
+
+  private replace(a: { start: number; end: number; text: string; source?: string | null }) {
+    const b = this.front;
+    if (a.source != null) {
+      if (!b.docs || b.page.highlight !== a.source) throw "The highlighted text is not the text that this answer is for. Highlight that text again, then press Replace.";
+      b.page = { before: b.page.before + a.text, highlight: "", after: b.page.after };
+      return { method: "paste", new_text: a.text };
+    }
+    // Without `source` the host writes to the box in front. In Google Docs that is a paste over whatever is highlighted.
+    if (b.docs) b.page = { before: b.page.before + a.text, highlight: "", after: b.page.after };
+    else b.text = b.text.slice(0, a.start) + a.text + b.text.slice(a.end);
+    return { method: b.docs ? "paste" : "ax", new_text: a.text };
+  }
+}
+
+let desk: Desktop;
+let root: Root | null = null;
+let screen: HTMLElement;
+
+const settle = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+async function openPanel(first: Box, agent = WINDOWS): Promise<void> {
+  vi.resetModules();
+  Object.defineProperty(window.navigator, "userAgent", { value: agent, configurable: true });
+  desk = new Desktop(first, agent === WINDOWS);
+  const { mockIPC } = await import("@tauri-apps/api/mocks");
+  mockIPC((cmd, args) => desk.invoke(cmd, args) as any, { shouldMockEvents: true });
+  const events = await import("@tauri-apps/api/event");
+  desk.emit = (event, payload) => events.emit(event, payload);
+  const { createElement } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { Panel } = await import("./Panel");
+  root = createRoot(screen);
+  await act(async () => { root!.render(createElement(Panel)); });
+  await settle(50);
+}
+
+const buttons = () => [...screen.querySelectorAll("button")];
+function button(label: string): HTMLButtonElement {
+  const exact = buttons().filter((b) => b.textContent!.trim() === label || b.title === label);
+  const found = exact.length ? exact : buttons().filter((b) => b.textContent!.includes(label));
+  if (!found.length) throw new Error(`no button "${label}" on the screen: ${buttons().map((b) => b.textContent || b.title).join(" | ")}`);
+  return found[0]!;
+}
+const press = async (label: string) => { const b = button(label); await act(async () => { b.click(); }); await settle(10); };
+const open = press;
+const shown = () => screen.textContent ?? "";
+const toast = () => screen.querySelector(".toast")?.textContent ?? "";
+/** The person clicks in another box. */
+const clickInto = async (box: Box) => { desk.front = box; await act(async () => { await desk.emit("host://document", desk.doc()); }); await settle(10); };
+/** The answer to the n-th run that still waits arrives. */
+const answerArrives = async (n = 0) => { const [done] = desk.held.splice(n, 1); await act(async () => { done!(); }); await settle(10); };
+
+beforeEach(() => {
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.useFakeTimers();
+  Element.prototype.scrollTo ??= () => {};
+  screen = document.body.appendChild(document.createElement("div"));
+});
+afterEach(async () => {
+  await act(async () => { root?.unmount(); });
+  root = null; screen.remove(); vi.useRealTimers();
+});
+
+describe("Google Docs on Windows: each tool", () => {
+  it.each(EIGHT)("$tool starts with one press and answers for exactly the highlight", async ({ tool, start, feature }) => {
+    const highlight = `  ${FIRST}\n\n${SECOND}\n`;
+    await openPanel(googleDoc(highlight));
+    await open(tool);
+    expect(desk.copies).toEqual([]);
+    await press(start);
+    expect(desk.copies).toEqual([highlight]);
+    expect(desk.runs).toEqual([{ feature, text: highlight }]);
+    expect(shown()).toContain(answerFor(feature, highlight));
+    expect(pageText(desk.front)).toBe(`Chapter one.\n\n${highlight}\n\nChapter two.`);
+  });
+
+  it.each(EIGHT)("$tool says what the host said when nothing is highlighted, and works after that", async ({ tool, start, feature }) => {
+    await openPanel(googleDoc(""));
+    await open(tool);
+    await press(start);
+    expect(shown()).toContain("Highlight your text first");
+    expect(desk.runs).toEqual([]);
+    // They highlight something and come back to the tool.
+    desk.front.page.highlight = FIRST;
+    await open("Performance Score");
+    await open(tool);
+    await press(start);
+    expect(shown()).toContain(answerFor(feature, FIRST));
+  });
+
+  it("shows the message for a highlight that is too long", async () => {
+    await openPanel(googleDoc("a".repeat(12_001)));
+    await open("Paraphraser");
+    await press("Simple");
+    expect(shown()).toContain("12,000");
+    expect(desk.runs).toEqual([]);
+  });
+});
+
+describe("Google Docs on Windows: only a press reads the highlight", () => {
+  it("opening every page of the panel and waiting reads nothing", async () => {
+    await openPanel(googleDoc(FIRST));
+    for (const page of [...EIGHT.map((e) => e.tool), "AI Chat", "Performance Score", "AI Rewriter", "History", "GSpot", "Settings"]) {
+      await open(page);
+      await settle(15_000);
+      expect(desk.copies, `after ${page}`).toEqual([]);
+    }
+  });
+
+  it("the Spot check button, which cannot read Google Docs, reads nothing and says how to use the highlight", async () => {
+    await openPanel(googleDoc(FIRST));
+    const said = () => shown().split("In Google Docs, highlight").length;
+    const before = said();
+    await press("Spot check");
+    await settle(5_000);
+    expect(desk.copies).toEqual([]);
+    expect(said()).toBe(before + 1);
+  });
+
+  it.each([0, 500, 1_500, 1_990, 2_010, 3_000])("Tone Detector was about to check Notepad, or was checking it, and the person clicks in Google Docs after %i ms", async (wait) => {
+    await openPanel(notepad(NOTE));
+    desk.hold = true;
+    await open("Tone Detector");
+    await settle(wait);
+    await clickInto(googleDoc(FIRST));
+    await settle(10_000);
+    while (desk.held.length) await answerArrives();
+    await settle(10_000);
+    expect(desk.copies).toEqual([]);
+    // Whatever was checked was the text of Notepad.
+    for (const r of desk.runs) expect(r.text).toBe(NOTE);
+  });
+
+  // The host looks at the box in front first, and the panel hears of it a moment later. In between the
+  // two seconds of Tone Detector are over.
+  it.each([1_700, 1_900, 1_990])("Google Docs is in front after %i ms, and the panel hears it 400 ms later", async (wait) => {
+    await openPanel(notepad(NOTE));
+    await open("Tone Detector");
+    await settle(wait);
+    desk.front = googleDoc(FIRST);
+    await settle(400);
+    await clickInto(desk.front);
+    await settle(10_000);
+    expect(desk.copies).toEqual([]);
+    for (const r of desk.runs) expect(r.text).toBe(NOTE);
+  });
+
+  it("the person goes back and forth between Notepad and Google Docs with Tone Detector open", async () => {
+    await openPanel(notepad(NOTE));
+    await open("Tone Detector");
+    for (const wait of [300, 1_999, 2_001, 700, 4_500]) {
+      await clickInto(googleDoc(SECOND));
+      await settle(wait);
+      await clickInto(notepad(`${NOTE} It took us ${wait} minutes to agree on it.`));
+      await settle(wait);
+    }
+    await clickInto(googleDoc(SECOND));
+    await settle(10_000);
+    expect(desk.copies).toEqual([]);
+    for (const r of desk.runs) expect(r.text).toContain(NOTE);
+  });
+
+  it.each(EIGHT.filter((e) => e.tool !== "Tone Detector"))("$tool is still working on Notepad when the person clicks in Google Docs", async ({ tool, start, feature }) => {
+    await openPanel(notepad(NOTE));
+    desk.hold = true;
+    await open(tool);
+    await press(start);
+    await clickInto(googleDoc(FIRST));
+    await settle(5_000);
+    await answerArrives();
+    await settle(10_000);
+    expect(desk.copies).toEqual([]);
+    expect(desk.runs).toEqual([{ feature, text: NOTE }]);
+  });
+});
+
+describe("Google Docs on Windows: Replace", () => {
+  it.each(REWRITERS)("$tool: Replace puts the answer where the highlight was", async ({ tool, start, feature }) => {
+    await openPanel(googleDoc(FIRST));
+    await open(tool);
+    await press(start);
+    await press("Replace");
+    expect(pageText(desk.front)).toBe(`Chapter one.\n\n${answerFor(feature, FIRST)}\n\nChapter two.`);
+    expect(toast()).toMatch(/^Replaced/);
+  });
+
+  it.each(REWRITERS)("$tool: another sentence is highlighted now, so Replace changes nothing and says why", async ({ tool, start }) => {
+    await openPanel(googleDoc(FIRST, "", `\n${SECOND}`));
+    await open(tool);
+    await press(start);
+    desk.front.page = { before: `${FIRST}\n`, highlight: SECOND, after: "" };
+    await press("Replace");
+    expect(pageText(desk.front)).toBe(`${FIRST}\n${SECOND}`);
+    expect(toast()).toMatch(/highlight/i);
+    expect(toast()).not.toMatch(/^Replaced/);
+  });
+
+  it.each(REWRITERS)("$tool: the person is in Notepad now, so Replace changes nothing there and says why", async ({ tool, start }) => {
+    await openPanel(googleDoc(FIRST));
+    await open(tool);
+    await press(start);
+    await clickInto(notepad(NOTE));
+    await press("Replace");
+    expect(desk.front.text).toBe(NOTE);
+    expect(toast()).not.toBe("");
+    expect(toast()).not.toMatch(/^Replaced/);
+  });
+
+  it.each(REWRITERS)("$tool: an answer for Notepad never goes over the highlight in Google Docs", async ({ tool, start }) => {
+    await openPanel(notepad(NOTE));
+    await open(tool);
+    await press(start);
+    await clickInto(googleDoc(FIRST));
+    await press("Replace");
+    expect(pageText(desk.front)).toBe(`Chapter one.\n\n${FIRST}\n\nChapter two.`);
+    expect(toast()).not.toBe("");
+    expect(toast()).not.toMatch(/^Replaced/);
+  });
+
+  it("Show changes compares the answer with the highlight that it was made from, also after the highlight moved", async () => {
+    await openPanel(googleDoc(FIRST));
+    await open("Paraphraser");
+    await press("Simple");
+    desk.front.page.highlight = SECOND;
+    await press("Show changes");
+    const before = [...screen.querySelectorAll(".diff > *")].filter((n) => n.tagName !== "INS").map((n) => n.textContent).join("");
+    expect(before.replace(/\s+/g, " ").trim()).toBe(FIRST);
+  });
+});
+
+describe("Google Docs on Windows: two runs at once", () => {
+  it("two tools on two highlights: each shows, and replaces, its own", async () => {
+    await openPanel(googleDoc(FIRST, "", `\n${SECOND}`));
+    desk.hold = true;
+    await open("Paraphraser");
+    await press("Simple");
+    desk.front.page = { before: `${FIRST}\n`, highlight: SECOND, after: "" };
+    await open("Humanizer");
+    await press("The Naturalist");
+    await answerArrives(1);
+    await answerArrives(0);
+    expect(shown()).toContain(answerFor("humanize", SECOND));
+    expect(shown()).not.toContain(answerFor("paraphrase", FIRST));
+    await press("Replace");
+    expect(pageText(desk.front)).toBe(`${FIRST}\n${answerFor("humanize", SECOND)}`);
+  });
+
+  // The reload button stays there while a run is on its way: the person highlights the next
+  // paragraph and presses it. The first answer is the slower one.
+  it.each([
+    { tool: "Paraphraser", start: "Simple", feature: "paraphrase" },
+    { tool: "Reader Reactions", start: "Predict reactions", feature: "reactions" },
+    { tool: "Tone Detector", start: "Check highlighted text", feature: "tone" },
+  ])("$tool pressed again for another highlight shows the answer for the last press", async ({ tool, start, feature }) => {
+    await openPanel(googleDoc(FIRST));
+    desk.hold = true;
+    await open(tool);
+    await press(start);
+    desk.front.page.highlight = SECOND;
+    await press("Reload");
+    // A tool may also refuse the second press while it works: then there is one answer, for the first.
+    const wanted = desk.runs.length === 2 ? SECOND : FIRST;
+    if (desk.held.length === 2) await answerArrives(1);
+    await answerArrives(0);
+    expect(shown()).toContain(answerFor(feature, wanted));
+  });
+});
+
+describe("other boxes on Windows stay as they were", () => {
+  it.each(EIGHT.filter((e) => e.tool !== "Tone Detector"))("$tool in Notepad works on the text of the box and copies nothing", async ({ tool, start, feature }) => {
+    await openPanel(notepad(NOTE));
+    await open(tool);
+    await press(start);
+    expect(desk.runs).toEqual([{ feature, text: NOTE }]);
+    expect(shown()).toContain(answerFor(feature, NOTE));
+    expect(desk.copies).toEqual([]);
+  });
+
+  it("Tone Detector still checks Notepad by itself: once, two seconds after typing stops, and again after a change", async () => {
+    await openPanel(notepad(NOTE));
+    await open("Tone Detector");
+    await settle(1_500);
+    expect(desk.runs).toEqual([]);
+    await settle(1_000);
+    expect(desk.runs).toEqual([{ feature: "tone", text: NOTE }]);
+    expect(shown()).toContain("Calm");
+    await settle(20_000);
+    expect(desk.runs).toHaveLength(1);
+    expect(buttons().map((b) => b.textContent)).not.toContain("Check highlighted text");
+    const longer = `${NOTE} We sign on Monday.`;
+    desk.front = notepad(longer);
+    await act(async () => { await desk.emit("host://document", { ...desk.doc(), version: 2 }); });
+    await settle(2_500);
+    expect(desk.runs.slice(1)).toEqual([{ feature: "tone", text: longer }]);
+  });
+
+  it("Replace in Notepad changes the whole text, or only the selected words", async () => {
+    await openPanel(notepad(NOTE));
+    await open("Paraphraser");
+    await press("Simple");
+    await press("Replace");
+    expect(desk.front.text).toBe(answerFor("paraphrase", NOTE));
+
+    const words = "the new supplier";
+    const at = NOTE.indexOf(words);
+    await clickInto({ ...notepad(NOTE), selection: [at, at + words.length] });
+    await press("Back");
+    await press("Simple");
+    await press("Replace");
+    expect(desk.front.text).toBe(NOTE.replace(words, answerFor("paraphrase", words)));
+  });
+});
+
+describe("the Mac stays as it was", () => {
+  // On the Mac GSpot reads Google Docs through its own bridge, so the text is there like in any other box.
+  it("shows nothing about Google Docs in an empty box", async () => {
+    await openPanel(notepad(""), MAC);
+    for (const page of ["GSpot", "Tone Detector", "Paraphraser", "Humanizer"]) {
+      await open(page);
+      expect(shown(), page).not.toMatch(/Google Docs/);
+      expect(buttons().map((b) => b.textContent)).not.toContain("Check highlighted text");
+    }
+    await open("Tone Detector");
+    expect(shown()).toContain("Add more text to get tone insights.");
+  });
+
+  it("Tone Detector checks by itself, and Replace writes the answer", async () => {
+    await openPanel(notepad(NOTE), MAC);
+    await open("Tone Detector");
+    await settle(2_500);
+    expect(desk.runs).toEqual([{ feature: "tone", text: NOTE }]);
+    await open("Humanizer");
+    await press("The Naturalist");
+    await press("Replace");
+    expect(desk.front.text).toBe(answerFor("humanize", NOTE));
+    expect(toast()).toBe("Replaced");
+  });
+});
