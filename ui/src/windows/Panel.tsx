@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ipc, on } from "../lib/ipc";
-import type { Alert, AppState, Doc, PublikStatus, Score, Session, Settings, Status, View } from "../lib/types";
+import type { Alert, AppState, Doc, MadeFor, PublikStatus, Score, Session, Settings, Status, View } from "../lib/types";
 import * as I from "../components/icons";
 import { Review } from "./views/Review";
 import { Chat } from "./views/Chat";
@@ -139,7 +139,7 @@ function ViewSwitch({ ctx }: { ctx: Ctx }) {
     case "reactions": return <Reactions ctx={ctx} />;
     case "translate": return <Translate ctx={ctx} />;
     case "explain": return <Explain ctx={ctx} />;
-    case "rewriter": return <Rewriter ctx={ctx} />;
+    case "rewriter": return <Rewriter key={ctx.doc?.id} ctx={ctx} />;
     case "detector": return <Detector ctx={ctx} />;
     case "history": return <History ctx={ctx} />;
     case "settings": return <SettingsView ctx={ctx} />;
@@ -256,22 +256,27 @@ export function Steps({ steps, active }: { steps: string[]; active: number }) {
   );
 }
 
-/** Runs a feature with fake-but-honest step progress while the real call is in flight. */
+/** Runs a feature with fake-but-honest step progress while the real call is in flight. The last request wins. */
 export function useFeature<T>(name: string, steps: string[]) {
-  const [data, setData] = useState<T | null>(null);
+  const [answer, setAnswer] = useState<{ data: T; madeFor?: MadeFor } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [step, setStep] = useState(0);
-  const run = useCallback(async (args: Record<string, unknown> = {}) => {
+  const last = useRef(0);
+  const run = useCallback(async (args: Record<string, unknown> = {}, madeFor?: MadeFor) => {
+    const turn = ++last.current;
     setLoading(true); setError(null); setStep(0);
     const t = window.setInterval(() => setStep((s) => Math.min(s + 1, steps.length - 1)), 1400);
     try {
-      const r = await ipc.runFeature<T>(name, args);
-      setData(r);
-      return r;
+      const data = await ipc.runFeature<T>(name, madeFor ? { ...args, made_for: madeFor } : args);
+      if (turn === last.current) setAnswer({ data, madeFor });
     } catch (e: any) {
-      setError(String(e)); return null;
-    } finally { window.clearInterval(t); setLoading(false); setStep(steps.length); }
+      if (turn === last.current) setError(String(e));
+    } finally {
+      window.clearInterval(t);
+      if (turn === last.current) { setLoading(false); setStep(steps.length); }
+    }
   }, [name, steps.length]);
-  return { data, error, loading, step, run, reset: () => { setData(null); setError(null); } };
+  const reset = () => { last.current++; setLoading(false); setAnswer(null); setError(null); };
+  return { data: answer?.data ?? null, madeFor: answer?.madeFor, error, loading, step, run, reset };
 }

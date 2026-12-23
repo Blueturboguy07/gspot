@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { Ctx } from "../Panel";
 import { NoDoc, TitleBar, Empty, useFeature, ErrorNotice } from "../Panel";
-import { IS_WINDOWS } from "../../lib/platform";
+import { readsOnlyHighlight } from "../../lib/platform";
 import * as I from "../../components/icons";
 
 interface ToneResult { too_short?: boolean; tones: { name: string; confidence: number }[]; summary: string }
@@ -22,7 +22,7 @@ export function Tone({ ctx }: { ctx: Ctx }) {
   if (!ctx.doc) return <NoDoc ctx={ctx} />;
   const d = f.data;
   // Google Docs draws its text, so the box reads as empty and no check starts by itself.
-  const unread = IS_WINDOWS && ctx.doc.text === "";
+  const unread = readsOnlyHighlight(ctx.doc.text);
   return (
     <>
       <TitleBar title="Tone insights" onReload={() => f.run()} />

@@ -15,7 +15,8 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 #[cfg(not(windows))]
 const NO_TEXT: &str = "The text field is empty.";
 #[cfg(windows)]
-const NO_TEXT: &str = "GSpot sees no text here. In Google Docs, highlight your text first, then use Paraphraser, Humanizer or Tone Detector.";
+const NO_TEXT: &str = "GSpot sees no text here. In Google Docs, highlight your text first, then use Paraphraser, Humanizer, Translate, Explain It, Tone Detector, Reader Reactions, AI Detector or Plagiarism.";
+const OTHER_TEXT: &str = "Nothing changed: this answer is for other text. Go back to that text, or start the tool again.";
 
 fn doc_snapshot(shared: &Shared) -> Option<(HostDoc, crate::platform::Element)> {
     let st = shared.lock().unwrap();
@@ -82,6 +83,11 @@ pub fn dismiss_alert_inner(app: &AppHandle, shared: &Shared, id: &str) -> Result
 pub fn replace_range_inner(app: &AppHandle, shared: &Shared, start: usize, end: usize, text: &str, source: Option<&str>) -> Result<crate::apply::ApplyResult, String> {
     let (doc, el) = doc_snapshot(shared).ok_or("No text field is connected.")?;
     let end = end.max(start);
+    // A box that reads as empty can be Google Docs, where a paste goes over the highlight.
+    #[cfg(windows)]
+    if source.is_none() && doc.text.is_empty() {
+        return Err(OTHER_TEXT.into());
+    }
     #[cfg(windows)]
     if let Some(source) = source {
         crate::uia::highlighted(&el, Some((source.into(), text.into()))).map_err(err)?.ok_or("This answer is for text in Google Docs. Highlight that text there again, then press Replace.")?;
@@ -142,14 +148,17 @@ fn resolve_text(shared: &Shared, args: &Value) -> Result<(String, String, bool),
     if !d.active {
         return Err("GSpot is not reading a text box now. Click in the text box that you want to use, then try again.".into());
     }
-    let whole = args["whole"].as_bool().unwrap_or(false);
-    if !whole && !d.selected_text.trim().is_empty() {
-        return Ok((d.selected_text.clone(), d.app_name.clone(), true));
-    }
-    if d.text.trim().is_empty() {
+    let selected = !args["whole"].as_bool().unwrap_or(false) && !d.selected_text.trim().is_empty();
+    let text = if selected { &d.selected_text } else { &d.text };
+    if text.trim().is_empty() {
         return Err(NO_TEXT.into());
     }
-    Ok((d.text.clone(), d.app_name.clone(), false))
+    // The panel hears of a new box or new text a moment later than the host: the answer must be for the words that it saw.
+    let seen = &args["made_for"];
+    if seen.is_object() && (seen["doc"] != d.id || seen["text"] != *text) {
+        return Err("The text changed just now. Try again.".into());
+    }
+    Ok((text.clone(), d.app_name.clone(), selected))
 }
 
 /// Google Docs draws its text, so its field reads as empty: for a tool that the person started,
@@ -336,9 +345,8 @@ pub async fn run_feature_inner(app: &AppHandle, shared: &Shared, name: &str, arg
             v
         }
         "explain" => {
-            let whole = args["whole"].as_bool().unwrap_or(false);
             let (text, _, sel) = resolve_text(shared, &args)?;
-            let mut v = features::explain(&cfg, &text, whole || !sel).await.map_err(err)?;
+            let mut v = features::explain(&cfg, &text, !sel).await.map_err(err)?;
             v["used_selection"] = json!(sel);
             v
         }
@@ -409,8 +417,22 @@ pub fn dismiss_alert(app: AppHandle, state: State<'_, Shared>, id: String) -> Re
     dismiss_alert_inner(&app, &state, &id)
 }
 
-#[tauri::command]
-pub fn replace_range(app: AppHandle, state: State<'_, Shared>, start: usize, end: usize, text: String, source: Option<String>) -> Result<crate::apply::ApplyResult, String> {
+/// The words that an answer is for, at `start..end` of the text box `doc`, as the panel saw them.
+#[derive(serde::Deserialize)]
+pub struct MadeFor {
+    doc: String,
+    text: String,
+}
+
+// Google Docs can take seconds to answer: on Windows, not on the thread that draws the windows.
+#[cfg_attr(windows, tauri::command(async))]
+#[cfg_attr(not(windows), tauri::command)]
+pub fn replace_range(app: AppHandle, state: State<'_, Shared>, start: usize, end: usize, text: String, source: Option<String>, made_for: MadeFor) -> Result<crate::apply::ApplyResult, String> {
+    // The panel looked already, but it hears of a new box a moment later than the host.
+    let is_there = |d: &HostDoc| d.id == made_for.doc && crate::textmap::slice_utf16(&d.text, start, end) == made_for.text;
+    if source.is_none() && !state.lock().unwrap().doc.as_ref().is_some_and(is_there) {
+        return Err(OTHER_TEXT.into());
+    }
     replace_range_inner(&app, &state, start, end, &text, source.as_deref())
 }
 

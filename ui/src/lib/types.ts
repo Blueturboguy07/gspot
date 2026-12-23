@@ -2,6 +2,9 @@ export type Category = "correctness" | "clarity" | "engagement" | "delivery";
 
 export interface Rect { x: number; y: number; w: number; h: number }
 
+/** The words that an answer is for: `text` at `start..end` of the text box `doc`. */
+export interface MadeFor { doc: string; start: number; end: number; text: string }
+
 export interface Doc {
   id: string; app_name: string; bundle_id: string; pid: number; role: string;
   text: string; sel_start: number; sel_end: number; selected_text: string;

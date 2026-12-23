@@ -274,7 +274,7 @@ pub async fn tone(cfg: &LlmConfig, text: &str) -> Result<Value> {
     if words < 12 {
         return Ok(json!({"too_short": true}));
     }
-    let v = llm::complete_json(cfg, prompts::TONE_SYSTEM, &format!("TEXT:\n{}", clip(text, 8000)), 0.2).await?;
+    let v = llm::complete_json(cfg, prompts::TONE_SYSTEM, &format!("TEXT:\n{}", clip(text, 12000)), 0.2).await?;
     let mut tones: Vec<Value> = v["tones"].as_array().cloned().unwrap_or_default();
     tones.truncate(3);
     for t in tones.iter_mut() {

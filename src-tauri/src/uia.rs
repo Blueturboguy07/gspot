@@ -907,7 +907,8 @@ impl Drop for SavedClipboard {
 }
 
 /// Press Ctrl+C and take the text off the clipboard the moment that the page lets go of it, before
-/// the clipboard history reads it. Empty when nothing is highlighted.
+/// the clipboard history reads it. Empty when nothing is highlighted. A copy that comes after `wait`
+/// stays on the clipboard in the place of what the person had: do not cut the wait short.
 fn copy_highlight(wait: Duration) -> String {
     let before = raw::seq_num();
     let end = Instant::now() + wait;
@@ -957,7 +958,9 @@ pub fn highlighted(el: &Element, swap: Option<(String, String)>) -> Result<Optio
             if !ready() {
                 return Err(not_reading());
             }
-            let copied = copy_highlight(Duration::from_secs(1));
+            let asked = Instant::now();
+            let copied = copy_highlight(Duration::from_secs(5));
+            let took = asked.elapsed();
             let Some((source, answer)) = swap else { return Ok(Some(copied)) };
             if copied != source {
                 return Err(anyhow!("The highlighted text is not the text that this answer is for. Highlight that text again, then press Replace."));
@@ -976,10 +979,10 @@ pub fn highlighted(el: &Element, swap: Option<(String, String)>) -> Result<Optio
             }
             press_ctrl(VK_V);
             // Give a slow page time to take the text.
-            sleep(Duration::from_millis(800));
+            sleep(Duration::from_millis(800) + took);
             // The page cannot be read back. But a paste ends the highlight, and Ctrl+C then copies
             // nothing; a document that only shows its text keeps the highlight.
-            match ready().then(|| copy_highlight(Duration::from_millis(500))) {
+            match ready().then(|| copy_highlight(Duration::from_millis(500) + took * 3)) {
                 Some(now) if now.is_empty() => Ok(Some(copied)),
                 Some(now) if now == source => Err(anyhow!("This document did not take the new text. Check that you can edit it, and that it is not in Viewing mode.")),
                 _ => Err(anyhow!("GSpot pasted the new text, but could not see if the document took it. Look at your document.")),
