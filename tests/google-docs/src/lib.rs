@@ -403,7 +403,9 @@ pub mod uia {
 
     const CF_BITMAP: u32 = 2;
     const CF_METAFILEPICT: u32 = 3;
+    const CF_DIB: u32 = 8;
     const CF_PALETTE: u32 = 9;
+    const CF_UNICODETEXT: u32 = 13;
     const CF_ENHMETAFILE: u32 = 14;
     const CF_HDROP: u32 = 15;
     const CF_LOCALE: u32 = 16;

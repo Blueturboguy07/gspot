@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
-use clipboard_win::{formats::{CF_BITMAP, CF_ENHMETAFILE, CF_GDIOBJLAST, CF_HDROP, CF_LOCALE, CF_METAFILEPICT, CF_OWNERDISPLAY, CF_PALETTE}, raw};
+use clipboard_win::{formats::{CF_BITMAP, CF_DIB, CF_ENHMETAFILE, CF_GDIOBJLAST, CF_HDROP, CF_LOCALE, CF_METAFILEPICT, CF_OWNERDISPLAY, CF_PALETTE, CF_UNICODETEXT}, raw};
 use windows::core::{Interface, BSTR, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::System::DataExchange::SetClipboardData;
@@ -873,6 +873,8 @@ impl SavedClipboard {
                     let mut bytes = Vec::new();
                     match raw::get_vec(*f, &mut bytes) {
                         Ok(n) if n > 0 => Saved::Bytes(bytes),
+                        // Listed, but the program that has it did not hand it over.
+                        Err(_) if matches!(*f, CF_UNICODETEXT | CF_DIB | CF_HDROP) => return None,
                         _ => Saved::Mark,
                     }
                 }
@@ -896,7 +898,7 @@ impl SavedClipboard {
             return open.is_some();
         }
         let _ = raw::empty();
-        let mut back = items.is_empty();
+        let mut back = true;
         for (f, item) in &items {
             let put = match item {
                 Saved::Bytes(bytes) => raw::set_without_clear(*f, bytes).map_err(|e| e.to_string()),
@@ -910,9 +912,9 @@ impl SavedClipboard {
                     continue;
                 }
             };
-            match put {
-                Ok(()) => back = true,
-                Err(e) => log::warn!("clipboard format {f} was not put back: {e}"),
+            if let Err(e) = put {
+                log::warn!("clipboard format {f} was not put back: {e}");
+                back = false;
             }
         }
         // The history has it from the first time, and a password must stay out of it.
@@ -930,13 +932,14 @@ impl Drop for SavedClipboard {
 }
 
 /// Press Ctrl+C and take the text off the clipboard the moment that the page lets go of it, before
-/// the clipboard history reads it. Empty when nothing is highlighted. A copy that comes after `wait`
-/// stays on the clipboard in the place of what the person had: do not cut the wait short.
+/// the clipboard history reads it. Empty when nothing is highlighted, `None` when that could not be
+/// seen (a busy clipboard, or a copy without text). A copy that comes after `wait` stays on the
+/// clipboard in the place of what the person had: do not cut the wait short.
 ///
 /// Before the browser can write, Windows waits about 5 seconds for the program that the person copied
 /// from last, if that one is busy. The browser has the clipboard open for all that time, so the wait
 /// goes on for as long as somebody has it open.
-fn copy_highlight(wait: Duration) -> String {
+fn copy_highlight(wait: Duration) -> Option<String> {
     let before = raw::seq_num();
     let asked = Instant::now();
     let (mut end, mut look) = (asked + wait, asked);
@@ -951,7 +954,7 @@ fn copy_highlight(wait: Duration) -> String {
         look = now + Duration::from_millis(50);
         let Ok(_open) = clipboard_win::Clipboard::new() else {
             if now > asked + wait + Duration::from_secs(20) {
-                break;
+                return None;
             }
             let soon = now + Duration::from_millis(200);
             if end < soon {
@@ -961,20 +964,19 @@ fn copy_highlight(wait: Duration) -> String {
         };
         if raw::seq_num() != before && raw::get_string(&mut text).is_ok() {
             let _ = raw::empty();
-            break;
+            return String::from_utf8(text).ok();
         }
         if now >= end {
-            break;
+            return (raw::seq_num() == before).then(String::new);
         }
     }
-    String::from_utf8(text).unwrap_or_default()
 }
 
 /// Copy the highlight and, with `swap`, paste the answer over it (see `highlighted`). Leaves its own text on the clipboard.
 fn copy_and_swap(ready: &dyn Fn() -> bool, swap: Option<(String, String)>) -> Result<Option<String>> {
     let asked = Instant::now();
     let wait = Duration::from_millis(2_500);
-    let copied = copy_highlight(wait);
+    let copied = copy_highlight(wait).unwrap_or_default();
     // Longer than `wait` was the clipboard, not the page.
     let took = asked.elapsed().min(wait);
     let Some((source, answer)) = swap else { return Ok(Some(copied)) };
@@ -1005,7 +1007,7 @@ fn copy_and_swap(ready: &dyn Fn() -> bool, swap: Option<(String, String)>) -> Re
     };
     // The page cannot be read back. But a paste ends the highlight, and Ctrl+C then copies
     // nothing; a document that only shows its text keeps the highlight.
-    match (free && ready()).then(|| copy_highlight(Duration::from_millis(500) + took * 3)) {
+    match (free && ready()).then(|| copy_highlight(Duration::from_millis(500) + took * 3)).flatten() {
         Some(now) if now.is_empty() => Ok(Some(copied)),
         Some(now) if now == source => Err(anyhow!("This document did not take the new text. Check that you can edit it, and that it is not in Viewing mode.")),
         _ => Err(anyhow!("GSpot pasted the new text, but could not see if the document took it. Look at your document.")),
