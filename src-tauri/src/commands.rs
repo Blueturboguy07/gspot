@@ -164,10 +164,10 @@ fn resolve_text(shared: &Shared, args: &Value) -> Result<(String, String, bool),
 /// Google Docs draws its text, so its field reads as empty: for a tool that the person started,
 /// read the highlighted text by copy and pass it on as `text`. GSpot must never copy by itself:
 /// AI Rewriter is not in the list, because it scans by itself, and the automatic run of Tone
-/// Detector sends its own `text`.
+/// Detector sends its own `text`. `highlight` is AI Chat asking for the words on a press.
 #[cfg(windows)]
 fn read_highlighted(shared: &Shared, name: &str, args: Value) -> Result<Value, String> {
-    let started = matches!(name, "paraphrase" | "humanize" | "translate" | "explain" | "tone" | "reactions" | "detector" | "plagiarism");
+    let started = matches!(name, "paraphrase" | "humanize" | "translate" | "explain" | "tone" | "reactions" | "detector" | "plagiarism" | "highlight");
     let Some((doc, el)) = doc_snapshot(shared) else { return Ok(args) };
     if !started || args["text"].is_string() || !doc.active || !doc.text.is_empty() {
         return Ok(args);
@@ -382,6 +382,11 @@ pub async fn run_feature_inner(app: &AppHandle, shared: &Shared, name: &str, arg
             let d = st.doc.as_ref().ok_or("Click into a text field first.")?;
             serde_json::to_value(crate::score::compute(&d.text, &st.alerts)).unwrap()
         }
+        // Only reads: the words come back as `original`, or the error says that there are none.
+        "highlight" => {
+            resolve_text(shared, &args)?;
+            json!({})
+        }
         "ping_llm" => {
             let r = llm::complete(&cfg, "Reply with the single word: pong", &[llm::msg("user", "ping")], false, 0.0).await.map_err(err)?;
             json!({"reply": r})
@@ -439,6 +444,9 @@ pub fn replace_range(app: AppHandle, state: State<'_, Shared>, start: usize, end
     if source.is_none() && !state.lock().unwrap().doc.as_ref().is_some_and(is_there) {
         return Err(OTHER_TEXT.into());
     }
+    // The tools trim their answers: the spaces and line breaks around the replaced words stay.
+    let was = &made_for.text;
+    let text = format!("{}{}{}", &was[..was.len() - was.trim_start().len()], text.trim(), &was[was.trim_end().len()..]);
     replace_range_inner(&app, &state, start, end, &text, source.as_deref())
 }
 

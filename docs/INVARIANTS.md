@@ -43,3 +43,21 @@ as `¶` and the outer breaks cut.
 link, bold, italic or underline tag, or two non-blank runs of text in it differ in list item, block
 (paragraph or heading level) or span style. A highlight that looks the same all through keeps its
 look, so it has no warning.
+
+## Every app
+
+**T3. Cut and rejoin** (`features::chunk_paragraphs`). For every text `t` cut into `(pᵢ, sᵢ)`:
+`p₁ s₁ … pₙ sₙ = t`, and a `pᵢ` cut at a sentence ends with no space (the space is in `sᵢ`, which
+a rewrite does not touch).
+
+**A4. The clipboard is the person's** (Windows, `uia.rs`). For every Replace that pastes, in Google
+Docs or any other box: the clipboard after = the clipboard before (text, formats, pictures, files).
+If GSpot cannot put it back, it does not paste.
+
+**A5. Outer spaces and breaks** (the panel's Replace). Let the replaced words be `o = x o' y` and the
+answer `a = u a' v`, where `x`, `y`, `u`, `v` are its outer spaces and line breaks. The words become
+`x a' y`.
+
+**C8. AI Chat in Google Docs.** A press on the attach button or on "Summarize this page" reads the
+highlight as the tools do, and uses all of it. With no highlight nothing is sent and GSpot says so.
+No other event reads it.

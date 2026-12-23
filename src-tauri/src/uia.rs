@@ -797,17 +797,18 @@ fn press_ctrl(vk: VIRTUAL_KEY) {
     unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
 }
 
+/// Paste over the selection. What the person had copied, also a picture or a file, is put back.
 fn paste_text(text: &str) -> Result<()> {
-    use arboard::Clipboard;
-    let mut cb = Clipboard::new()?;
-    let saved = cb.get_text().ok();
-    cb.set_text(text.to_string())?;
+    let mut saved = SavedClipboard::take().ok_or_else(|| anyhow!(WOULD_LOSE))?;
+    {
+        let _open = open_clipboard().ok_or_else(|| anyhow!("Another program is using the clipboard. Try again."))?;
+        raw::set_string(text).map_err(|e| anyhow!("GSpot could not use the clipboard: {e}"))?;
+        keep_out_of_history();
+    }
     sleep(Duration::from_millis(60));
     press_ctrl(VK_V);
     sleep(Duration::from_millis(200));
-    if let Some(prev) = saved {
-        let _ = cb.set_text(prev);
-    }
+    saved.put_back();
     Ok(())
 }
 
@@ -845,6 +846,8 @@ enum Saved {
 /// made it, and reading some of them makes Word add a bookmark or show an error (AutoHotkey found
 /// this and leaves them out too). The text, tables and pictures of the same copy have other formats.
 const OBJECT_FORMATS: [&str; 9] = ["DataObject", "Ole Private Data", "Object Descriptor", "ObjectLink", "OwnerLink", "Link Source", "Link Source Descriptor", "Native", "Embed Source"];
+
+const WOULD_LOSE: &str = "GSpot stopped, because it could not put back what you copied last. Copy a few words of plain text, then try again.";
 
 /// What was on the clipboard. `put_back`, or dropping it, puts it back.
 struct SavedClipboard {
@@ -1223,7 +1226,7 @@ pub fn highlighted(el: &Element, swap: Option<(String, String)>) -> Result<Optio
             }) {
                 return Err(not_reading());
             }
-            let mut saved = SavedClipboard::take().ok_or_else(|| anyhow!("GSpot stopped, because it could not put back what you copied last. Copy a few words of plain text, then try again."))?;
+            let mut saved = SavedClipboard::take().ok_or_else(|| anyhow!(WOULD_LOSE))?;
             if !ready() {
                 return Err(not_reading());
             }
@@ -1287,6 +1290,7 @@ fn ladder(el: &Element, loc: usize, len: usize, replacement: &str, before: &str)
 
     // Rung 2: select the range through UI Automation, bring the window to the
     // front and paste (what Grammarly calls "hybrid replacements").
+    let mut why_not = None;
     if let Some(r) = el.range_utf16(&live, loc, len) {
         if unsafe { r.Select() }.is_ok() {
             sleep(Duration::from_millis(50));
@@ -1295,7 +1299,8 @@ fn ladder(el: &Element, loc: usize, len: usize, replacement: &str, before: &str)
                     set_foreground(el.0.top);
                     sleep(Duration::from_millis(150));
                 }
-                if paste_text(replacement).is_ok() {
+                let pasted = paste_text(replacement).map_err(|e| why_not = Some(e));
+                if pasted.is_ok() {
                     for _ in 0..6 {
                         sleep(Duration::from_millis(80));
                         if let Some(new_text) = verified(el, loc, replacement) {
@@ -1322,7 +1327,7 @@ fn ladder(el: &Element, loc: usize, len: usize, replacement: &str, before: &str)
             }
         }
     }
-    Err(anyhow!("This app did not accept the replacement. Try editing it directly."))
+    Err(why_not.unwrap_or_else(|| anyhow!("This app did not accept the replacement. Try editing it directly.")))
 }
 
 #[cfg(test)]

@@ -68,7 +68,10 @@ pub fn chunk_paragraphs(text: &str, max: usize) -> Vec<(String, String)> {
         for (i, sent) in sents.iter().enumerate() {
             let end = if i + 1 < sents.len() { sents[i + 1].start } else { chars.len() };
             if end - acc_start > max && sent.start > acc_start {
-                pieces.push((chars[acc_start..sent.start].iter().collect(), String::new()));
+                // The space at the cut belongs to the separator: a rewrite of the piece comes back trimmed.
+                let piece: String = chars[acc_start..sent.start].iter().collect();
+                let words = piece.trim_end();
+                pieces.push((words.to_string(), piece[words.len()..].to_string()));
                 acc_start = sent.start;
             }
             from = end;
