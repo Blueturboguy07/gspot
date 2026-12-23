@@ -18,7 +18,7 @@ use crate::textmap::{provider_units, slice_utf16, splice_utf16};
 use anyhow::{anyhow, Result};
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -428,8 +428,9 @@ impl Watcher {
             };
             let class = class_name(hwnd_of(native));
             log::info!("focused field: pid {pid}, class {class:?}, role {role}, text pattern {}, value pattern {}", tp.is_some(), vp.is_some());
-            let inner = Inner { el, tp, vp, pid, runtime_id, native, top, class, mode: AtomicU8::new(MODE_UNKNOWN), last_text: Mutex::new(String::new()) };
+            let inner = Inner { el, tp, vp, pid, runtime_id, native, top, class, mode: AtomicU8::new(MODE_UNKNOWN), last_text: Mutex::new(String::new()), google_docs: AtomicBool::new(false) };
             let found = (Element(Arc::new(inner)), role.to_string());
+            found.0 .0.google_docs.store(self.in_google_docs(&found.0), Ordering::Relaxed);
             *self.last.borrow_mut() = Some(found.clone());
             Some(found)
         }
@@ -481,6 +482,8 @@ struct Inner {
     mode: AtomicU8,
     /// The last text read, for turning UTF-16 offsets into provider units.
     last_text: Mutex<String>,
+    /// The box is in a Google Docs document: what it reads as is never the page.
+    google_docs: AtomicBool,
 }
 
 /// A focused text element in another app.
@@ -595,6 +598,12 @@ impl Element {
 
 /// The whole text of the field.
 pub fn text(el: &Element) -> Option<String> {
+    // Google Docs draws its text. Its typing box answers its label ("Document content") or what was
+    // copied last: a tool would work on text that is not there, and Replace would write into the box
+    // and report success. So a Docs page is read only through the highlight.
+    if el.0.google_docs.load(Ordering::Relaxed) {
+        return Some(String::new());
+    }
     let t = match el.doc_range() {
         Some(doc) => unsafe { doc.GetText(-1).ok()?.to_string() },
         None => unsafe { el.0.vp.as_ref()?.CurrentValue().ok()?.to_string() },
