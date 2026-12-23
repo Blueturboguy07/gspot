@@ -31,7 +31,7 @@ export function RewriteResult({ ctx, original, rewritten, usedSelection, onBack 
 }
 
 export function Paraphraser({ ctx }: { ctx: Ctx }) {
-  const f = useFeature<{ rewritten: string; summary: string; style: string; used_selection: boolean }>("paraphrase", ["Reading your text", "Rewriting", "Polishing"]);
+  const f = useFeature<{ rewritten: string; summary: string; style: string; used_selection: boolean; original?: string }>("paraphrase", ["Reading your text", "Rewriting", "Polishing"]);
   const [style, setStyle] = useState<string | null>(null);
   if (!ctx.doc) return <NoDoc ctx={ctx} />;
   const src = ctx.doc.selected_text || ctx.doc.text;
@@ -44,7 +44,7 @@ export function Paraphraser({ ctx }: { ctx: Ctx }) {
         </Hero>
         {f.loading ? <Steps steps={["Reading your text", "Rewriting", "Polishing"]} active={f.step} />
         : f.error ? <ErrorNotice ctx={ctx} error={f.error} />
-        : f.data ? <RewriteResult ctx={ctx} original={src} rewritten={f.data.rewritten} usedSelection={f.data.used_selection} onBack={f.reset} />
+        : f.data ? <RewriteResult ctx={ctx} original={f.data.original ?? src} rewritten={f.data.rewritten} usedSelection={f.data.used_selection} onBack={f.reset} />
         : (
           <>
             <div className="section-label">Change writing style</div>
@@ -59,7 +59,7 @@ export function Paraphraser({ ctx }: { ctx: Ctx }) {
 }
 
 export function Humanizer({ ctx }: { ctx: Ctx }) {
-  const f = useFeature<{ rewritten: string; changes: string[]; voice: string; used_selection: boolean }>("humanize", ["Analyzing your document", "Adopting the voice", "Humanizing"]);
+  const f = useFeature<{ rewritten: string; changes: string[]; voice: string; used_selection: boolean; original?: string }>("humanize", ["Analyzing your document", "Adopting the voice", "Humanizing"]);
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [sample, setSample] = useState("");
@@ -83,7 +83,7 @@ export function Humanizer({ ctx }: { ctx: Ctx }) {
         : f.data ? (
           <>
             <div className="section-label">Rewritten in {f.data.voice}</div>
-            <RewriteResult ctx={ctx} original={src} rewritten={f.data.rewritten} usedSelection={f.data.used_selection} onBack={f.reset} />
+            <RewriteResult ctx={ctx} original={f.data.original ?? src} rewritten={f.data.rewritten} usedSelection={f.data.used_selection} onBack={f.reset} />
             {f.data.changes?.length ? <ul style={{ color: "var(--text-subdued)", fontSize: 14, paddingLeft: 18, marginTop: 14 }}>{f.data.changes.map((c, i) => <li key={i}>{c}</li>)}</ul> : null}
           </>
         ) : creating ? (

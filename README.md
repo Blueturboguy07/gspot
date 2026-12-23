@@ -22,6 +22,8 @@ tucks into the left. `dock_side` in Settings flips it.)
   and on Windows UI Automation (`src-tauri/src/uia.rs`: the focused Edit/Document element, its
   TextPattern text, selection and `GetBoundingRectangles` geometry). `src-tauri/src/platform.rs` is
   the one interface the host loop uses on both.
+  Google Docs draws its text, so on Windows there is nothing to read there: when you start a tool,
+  GSpot copies the highlighted text (Ctrl+C), puts your clipboard back, and pastes on Replace.
   Terminals (Terminal, iTerm2, Warp, Ghostty, kitty, Alacritty, WezTerm, Hyper; Windows Terminal,
   cmd, PowerShell, ConEmu, mintty and others) are skipped: a shell transcript is not writing. Any
   other app can be skipped from the Review view ("Skip this app") and turned back on under

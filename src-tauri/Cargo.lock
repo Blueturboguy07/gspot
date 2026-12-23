@@ -3094,6 +3094,7 @@ dependencies = [
  "anyhow",
  "arboard",
  "chrono",
+ "clipboard-win",
  "core-foundation 0.10.1",
  "dirs 5.0.1",
  "env_logger",

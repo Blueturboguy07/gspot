@@ -12,6 +12,11 @@ fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
+#[cfg(not(windows))]
+const NO_TEXT: &str = "The text field is empty.";
+#[cfg(windows)]
+const NO_TEXT: &str = "GSpot sees no text here. In Google Docs, highlight your text first, then use Paraphraser or Humanizer.";
+
 fn doc_snapshot(shared: &Shared) -> Option<(HostDoc, crate::platform::Element)> {
     let st = shared.lock().unwrap();
     match (&st.doc, &st.element) {
@@ -76,6 +81,14 @@ pub fn dismiss_alert_inner(app: &AppHandle, shared: &Shared, id: &str) -> Result
 pub fn replace_range_inner(app: &AppHandle, shared: &Shared, start: usize, end: usize, text: &str) -> Result<crate::apply::ApplyResult, String> {
     let (doc, el) = doc_snapshot(shared).ok_or("No text field is connected.")?;
     let end = end.max(start);
+    #[cfg(windows)]
+    if doc.text.is_empty() && crate::uia::is_browser(&doc.bundle_id) {
+        let copied = shared.lock().unwrap().copied.clone();
+        if !copied.is_empty() {
+            crate::uia::highlighted(&el, Some((copied, text.into()))).map_err(err)?;
+            return Ok(crate::apply::ApplyResult { method: crate::apply::Method::Paste, new_text: text.into() });
+        }
+    }
     let res = crate::platform::replace_range(&el, doc.pid, start, end - start, text, &doc.text).map_err(err)?;
     {
         let mut st = shared.lock().unwrap();
@@ -120,7 +133,7 @@ fn resolve_text(shared: &Shared, args: &Value) -> Result<(String, String, bool),
     if let Some(t) = args["text"].as_str() {
         if !t.trim().is_empty() {
             let app_name = shared.lock().unwrap().doc.as_ref().map(|d| d.app_name.clone()).unwrap_or_default();
-            return Ok((t.to_string(), app_name, false));
+            return Ok((t.to_string(), app_name, args["highlighted"] == true));
         }
     }
     let st = shared.lock().unwrap();
@@ -134,9 +147,34 @@ fn resolve_text(shared: &Shared, args: &Value) -> Result<(String, String, bool),
         return Ok((d.selected_text.clone(), d.app_name.clone(), true));
     }
     if d.text.trim().is_empty() {
-        return Err("The text field is empty.".into());
+        return Err(NO_TEXT.into());
     }
     Ok((d.text.clone(), d.app_name.clone(), false))
+}
+
+/// Google Docs draws its text, so its field reads as empty: for a tool that the person started,
+/// read the highlighted text by copy and pass it on as `text`. AI Rewriter is not in the list,
+/// because it scans by itself, and GSpot must not press keys in the browser by itself.
+#[cfg(windows)]
+fn read_highlighted(shared: &Shared, name: &str, args: Value) -> Result<Value, String> {
+    let started = matches!(name, "paraphrase" | "humanize" | "translate" | "explain" | "tone" | "reactions" | "detector" | "plagiarism");
+    let Some((doc, el)) = doc_snapshot(shared) else { return Ok(args) };
+    if !started || args["text"].is_string() || !doc.active || !doc.text.is_empty() || !crate::uia::is_browser(&doc.bundle_id) {
+        return Ok(args);
+    }
+    let text = crate::uia::highlighted(&el, None).map_err(err)?;
+    if text.trim().is_empty() {
+        return Err(NO_TEXT.into());
+    }
+    // The tools cut longer text, and Replace would then delete the rest of the highlight.
+    if text.chars().count() > 12_000 {
+        return Err("The highlighted text is too long. Highlight 12,000 characters (about 2,000 words) or fewer.".into());
+    }
+    shared.lock().unwrap().copied = text.clone();
+    let mut args = if args.is_object() { args } else { json!({}) };
+    args["text"] = json!(text);
+    args["highlighted"] = json!(true);
+    Ok(args)
 }
 
 /// The model configuration a feature actually calls: for publik API the key
@@ -166,7 +204,7 @@ fn claim_spot(shared: &Shared) -> Result<Option<(String, String, features::spotc
     let mut st = shared.lock().unwrap();
     let (id, text) = st.doc.as_ref().map(|d| (d.id.clone(), d.text.clone())).ok_or("Click into a text field first, then try again.")?;
     if text.trim().is_empty() {
-        return Err("The text field is empty.".into());
+        return Err(NO_TEXT.into());
     }
     if st.spot_running {
         return Ok(None);
@@ -253,7 +291,9 @@ pub async fn run_feature_inner(app: &AppHandle, shared: &Shared, name: &str, arg
     if needs_llm {
         llm_cfg.clone()?;
     }
-    let out = match name {
+    #[cfg(windows)]
+    let args = read_highlighted(shared, name, args)?;
+    let mut out = match name {
         // Without a model the spot check still runs its deterministic wordy-phrase rewrites.
         "spot_check" => spot_check_inner(app, shared, llm_cfg.as_ref().ok(), &args).await?,
         "paraphrase" => {
@@ -336,6 +376,9 @@ pub async fn run_feature_inner(app: &AppHandle, shared: &Shared, name: &str, arg
         }
         _ => return Err(format!("unknown feature {name}")),
     };
+    if args["highlighted"] == true {
+        out["original"] = args["text"].clone();
+    }
     let _ = app;
     Ok(out)
 }

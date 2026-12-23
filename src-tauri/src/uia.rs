@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::sleep;
 use std::time::Duration;
+use clipboard_win::{formats::{CF_BITMAP, CF_DIB, CF_ENHMETAFILE, CF_GDIOBJLAST, CF_METAFILEPICT, CF_OWNERDISPLAY, CF_PALETTE}, raw};
 use windows::core::{Interface, BSTR, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -36,7 +37,7 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_SETSEL};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_RBUTTON, VK_V};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LBUTTON, VK_RBUTTON, VK_V};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetAncestor, GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetWindowRect, GetWindowThreadProcessId, SendMessageTimeoutW, SetCursorPos, SetForegroundWindow, SetWindowsHookExW, TranslateMessage, GA_ROOT, GUITHREADINFO, MSG, SMTO_ABORTIFHUNG, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_RBUTTONDOWN,
 };
@@ -578,6 +579,8 @@ pub fn text(el: &Element) -> Option<String> {
         Some(doc) => unsafe { doc.GetText(-1).ok()?.to_string() },
         None => unsafe { el.0.vp.as_ref()?.CurrentValue().ok()?.to_string() },
     };
+    // The empty typing box of a page that draws its text (Google Docs) can answer placeholder characters.
+    let t = if t.chars().all(|c| c.is_whitespace() || matches!(c, '\u{200B}' | '\u{FFFC}')) { String::new() } else { t };
     el.detect_mode(&t);
     *el.0.last_text.lock().unwrap() = t.clone();
     Some(t)
@@ -760,19 +763,121 @@ fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
     }
 }
 
+fn press_ctrl(vk: VIRTUAL_KEY) {
+    let inputs = [key(VK_CONTROL, false), key(vk, false), key(vk, true), key(VK_CONTROL, true)];
+    unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+}
+
 fn paste_text(text: &str) -> Result<()> {
     use arboard::Clipboard;
     let mut cb = Clipboard::new()?;
     let saved = cb.get_text().ok();
     cb.set_text(text.to_string())?;
     sleep(Duration::from_millis(60));
-    let inputs = [key(VK_CONTROL, false), key(VK_V, false), key(VK_V, true), key(VK_CONTROL, true)];
-    unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+    press_ctrl(VK_V);
     sleep(Duration::from_millis(200));
     if let Some(prev) = saved {
         let _ = cb.set_text(prev);
     }
     Ok(())
+}
+
+fn open_clipboard() -> Option<clipboard_win::Clipboard> {
+    (0..20).find_map(|_| {
+        clipboard_win::Clipboard::new().ok().or_else(|| {
+            sleep(Duration::from_millis(10));
+            None
+        })
+    })
+}
+
+/// Everything on the clipboard, byte for byte. Dropping it puts it back.
+struct SavedClipboard(Vec<(u32, Vec<u8>)>);
+
+impl SavedClipboard {
+    /// `None` when the clipboard holds something that cannot be put back as it was.
+    fn take() -> Option<Self> {
+        let _open = open_clipboard()?;
+        let formats: Vec<u32> = raw::EnumFormats::new().collect();
+        let mut saved = Vec::new();
+        for f in formats.iter().copied() {
+            match f {
+                // Handles, not bytes. Windows makes these two again from the DIB next to them.
+                CF_BITMAP | CF_PALETTE if formats.contains(&CF_DIB) => continue,
+                CF_BITMAP | CF_PALETTE | CF_METAFILEPICT | CF_ENHMETAFILE | CF_OWNERDISPLAY..=CF_GDIOBJLAST => return None,
+                _ => {}
+            }
+            let mut bytes = Vec::new();
+            raw::get_vec(f, &mut bytes).ok()?;
+            saved.push((f, bytes));
+        }
+        Some(Self(saved))
+    }
+}
+
+impl Drop for SavedClipboard {
+    fn drop(&mut self) {
+        let Some(_open) = open_clipboard() else {
+            log::warn!("the clipboard was not put back: another program holds it");
+            return;
+        };
+        let _ = raw::empty();
+        for (f, bytes) in &self.0 {
+            if let Err(e) = raw::set_without_clear(*f, bytes) {
+                log::warn!("clipboard format {f} was not put back: {e}");
+            }
+        }
+    }
+}
+
+/// Browsers, the only apps where GSpot reads by copy: in other apps Ctrl+C can mean "stop".
+pub fn is_browser(exe: &str) -> bool {
+    matches!(exe, "chrome.exe" | "msedge.exe" | "firefox.exe" | "brave.exe" | "opera.exe" | "vivaldi.exe" | "arc.exe" | "chromium.exe")
+}
+
+/// The highlighted text of a page that draws its text (Google Docs), read with Ctrl+C; empty when
+/// nothing is highlighted. With `swap` = (text read before, new text) it then pastes the new text
+/// over the highlight, but only while the highlight is still the text read before.
+pub fn highlighted(el: &Element, swap: Option<(String, String)>) -> Result<String> {
+    let el = el.clone();
+    std::thread::Builder::new()
+        .name("highlighted".into())
+        .spawn(move || {
+            set_foreground(el.0.top);
+            // Press keys only while this same box has the focus. The watcher never answers a password box.
+            let watcher = Watcher::new();
+            let ready = (0..20).any(|_| {
+                sleep(Duration::from_millis(50));
+                foreground() == el.0.top && watcher.focused_editable().is_some_and(|(now, _)| now.same_as(&el))
+            });
+            if !ready {
+                return Err(anyhow!("GSpot is not reading a text box now. Click in the text box that you want to use, then try again."));
+            }
+            let _saved = SavedClipboard::take().ok_or_else(|| anyhow!("GSpot stopped, because it could not put back what you copied last. Copy a few words of plain text, then try again."))?;
+            let mut clipboard = arboard::Clipboard::new()?;
+            let before = raw::seq_num();
+            press_ctrl(VK_C);
+            let copied = (0..40)
+                .find_map(|_| {
+                    sleep(Duration::from_millis(25));
+                    if raw::seq_num() == before { None } else { clipboard.get_text().ok() }
+                })
+                .unwrap_or_default();
+            if let Some((old, new)) = swap {
+                if copied != old {
+                    return Err(anyhow!("The highlighted text changed. Highlight the same text again, then press Replace."));
+                }
+                // A highlighted paragraph ends with its line break: keep it.
+                clipboard.set_text(format!("{}{}", new.trim_end(), &old[old.trim_end().len()..]))?;
+                sleep(Duration::from_millis(60));
+                press_ctrl(VK_V);
+                // The page cannot be read back, so give a slow one time to take the text.
+                sleep(Duration::from_millis(800));
+            }
+            Ok(copied)
+        })?
+        .join()
+        .map_err(|_| anyhow!("Reading the highlighted text stopped unexpectedly."))?
 }
 
 /// Replace `len` UTF-16 units at `loc` with `replacement` in the host field.
