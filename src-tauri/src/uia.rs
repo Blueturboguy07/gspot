@@ -940,15 +940,53 @@ impl Drop for SavedClipboard {
     }
 }
 
-/// Press Ctrl+C and take the text off the clipboard the moment that the page lets go of it, before
-/// the clipboard history reads it. Empty when nothing is highlighted, `None` when that could not be
+/// Replace pastes plain text. `Err` says why that would damage the document, `Ok` what formatting of
+/// the highlight it loses. Both are read from the HTML that the page copies with the text.
+fn replace_check(text: &str, html: &str) -> Result<Option<&'static str>, &'static str> {
+    // Windows puts a header before the page, and marks where the highlight starts and ends.
+    let html = html.split_once("<!--StartFragment-->").map_or(html, |(_, rest)| rest.split("<!--EndFragment-->").next().unwrap_or(rest));
+    let html = html.to_ascii_lowercase().replace(": ", ":");
+    if html.contains("<img") {
+        return Err("Replace would delete the picture in this highlight, so highlight only text and start the tool again, or press Copy and paste it yourself.");
+    }
+    // More than one cell, or a cell and something beside the table: plain text takes the table with it.
+    let cells = html.matches("<td").count();
+    if cells > 1 || cells == 1 && beside_table(&html) {
+        return Err("Replace would break the table, so highlight text inside one cell and start the tool again, or press Copy and paste it yourself.");
+    }
+    // Google Docs writes line breaks at the ends of the plain text that the highlight does not have:
+    // pasting them back splits a word or adds empty lines. In one cell they are dropped instead.
+    let inside = text.trim();
+    let before = &text[..text.len() - text.trim_start().len()];
+    let after = &text[text.trim_end().len()..];
+    if html.contains("docs-internal-guid") && (cells == 0 && before.contains('\n') || after.contains('\n') && inside.contains('\n')) {
+        return Err("Replace would change the line breaks here, so highlight words inside one paragraph and start the tool again, or press Copy and paste it yourself.");
+    }
+    // Docs wraps every copy in a <b> of normal weight, so bold is judged by the weight.
+    let formats = ["<a ", "<b>", "<strong", "<i>", "<em>", "<u>", "font-weight:bold", "font-weight:700", "font-weight:800", "font-weight:900", "font-style:italic", "text-decoration:underline", "text-decoration:line-through"];
+    Ok(formats.iter().any(|f| html.contains(f)).then_some("Replace pastes plain text, so bold, links and other formatting in the highlight will be lost."))
+}
+
+/// Is there a paragraph or a word before or after the table?
+fn beside_table(html: &str) -> bool {
+    let before = html.split("<table").next().unwrap_or_default();
+    let after = html.rsplit_once("</table>").map_or("", |(_, after)| after);
+    [before, after].iter().any(|part| {
+        // The words are what follows each tag.
+        let words = |(i, piece): (usize, &str)| !if i == 0 { piece } else { piece.split_once('>').map_or("", |(_, rest)| rest) }.trim().is_empty();
+        part.contains("<p") || part.split('<').enumerate().any(words)
+    })
+}
+
+/// Press Ctrl+C and take the text and its HTML off the clipboard the moment that the page lets go of
+/// it, before the clipboard history reads it. Empty when nothing is highlighted, `None` when that could not be
 /// seen (a busy clipboard, or a copy without text). A copy that comes after `wait` stays on the
 /// clipboard in the place of what the person had: do not cut the wait short.
 ///
 /// Before the browser can write, Windows waits about 5 seconds for the program that the person copied
 /// from last, if that one is busy. The browser has the clipboard open for all that time, so the wait
 /// goes on for as long as somebody has it open.
-fn copy_highlight(wait: Duration) -> Option<String> {
+fn copy_highlight(wait: Duration) -> Option<(String, String)> {
     let before = raw::seq_num();
     let asked = Instant::now();
     let (mut end, mut look) = (asked + wait, asked);
@@ -972,32 +1010,51 @@ fn copy_highlight(wait: Duration) -> Option<String> {
             continue;
         };
         if raw::seq_num() != before && raw::get_string(&mut text).is_ok() {
+            // The same copy with its formatting: tables, bold, links.
+            let mut html = Vec::new();
+            if let Some(f) = raw::register_format("HTML Format") {
+                let _ = raw::get_vec(f.get(), &mut html);
+            }
             let _ = raw::empty();
-            return String::from_utf8(text).ok();
+            return String::from_utf8(text).ok().map(|text| (text, String::from_utf8_lossy(&html).into_owned()));
         }
         if now >= end {
-            return (raw::seq_num() == before).then(String::new);
+            return (raw::seq_num() == before).then(Default::default);
         }
     }
 }
 
 /// Copy the highlight and, with `swap`, paste the answer over it (see `highlighted`). Leaves its own text on the clipboard.
-fn copy_and_swap(ready: &dyn Fn() -> bool, swap: Option<(String, String)>) -> Result<Option<String>> {
+fn copy_and_swap(ready: &dyn Fn() -> bool, swap: Option<(String, String)>) -> Result<Option<(String, Option<&'static str>)>> {
     let asked = Instant::now();
     let wait = Duration::from_millis(2_500);
-    let copied = copy_highlight(wait).unwrap_or_default();
+    let (copied, html) = copy_highlight(wait).unwrap_or_default();
     // Longer than `wait` was the clipboard, not the page.
     let took = asked.elapsed().min(wait);
-    let Some((source, answer)) = swap else { return Ok(Some(copied)) };
+    let check = replace_check(&copied, &html);
+    // A tool that only reads hears what Replace will not be able to keep.
+    let Some((source, answer)) = swap else { return Ok(Some((copied, check.unwrap_or_else(Some)))) };
     if copied != source {
         return Err(anyhow!("The highlighted text is not the text that this answer is for. Highlight that text again, then press Replace."));
     }
-    // The highlight can start or end with line breaks or spaces: keep them.
-    let lead = &source[..source.len() - source.trim_start().len()];
-    let tail = &source[source.trim_end().len()..];
+    check.map_err(|why| anyhow!(why))?;
+    // The highlight can start or end with line breaks or spaces: keep them. In a table cell those
+    // line breaks belong to the cell and are not pasted again.
+    let keep = |end: &str| if html.contains("<td") { end.replace(['\r', '\n'], "") } else { end.to_string() };
+    let lead = keep(&source[..source.len() - source.trim_start().len()]);
+    let tail = keep(&source[source.trim_end().len()..]);
+    // A model likes to add empty lines between paragraphs: none where the highlight has none.
+    let plain = source.replace('\r', "");
+    let mut answer = answer.replace('\r', "").trim().to_string();
+    while !plain.trim().contains("\n\n") && answer.contains("\n\n") {
+        answer = answer.replace("\n\n", "\n");
+    }
+    if answer == plain.trim() {
+        return Err(anyhow!("The new text is the same as the highlighted text, so there is nothing to replace."));
+    }
     {
         let _open = open_clipboard().ok_or_else(|| anyhow!("Another program is using the clipboard. Try again."))?;
-        raw::set_string(&format!("{lead}{}{tail}", answer.trim())).map_err(|e| anyhow!("GSpot could not use the clipboard: {e}"))?;
+        raw::set_string(&format!("{lead}{answer}{tail}")).map_err(|e| anyhow!("GSpot could not use the clipboard: {e}"))?;
         keep_out_of_history();
     }
     sleep(Duration::from_millis(60));
@@ -1017,17 +1074,18 @@ fn copy_and_swap(ready: &dyn Fn() -> bool, swap: Option<(String, String)>) -> Re
     // The page cannot be read back. But a paste ends the highlight, and Ctrl+C then copies
     // nothing; a document that only shows its text keeps the highlight.
     match (free && ready()).then(|| copy_highlight(Duration::from_millis(500) + took * 3)).flatten() {
-        Some(now) if now.is_empty() => Ok(Some(copied)),
-        Some(now) if now == source => Err(anyhow!("This document did not take the new text. Check that you can edit it, and that it is not in Viewing mode.")),
+        Some((now, _)) if now.is_empty() => Ok(Some((copied, None))),
+        Some((now, _)) if now == source => Err(anyhow!("This document did not take the new text. Check that you can edit it, and that it is not in Viewing mode.")),
         _ => Err(anyhow!("GSpot pasted the new text, but could not see if the document took it. Look at your document.")),
     }
 }
 
 /// The highlighted text of a Google Docs page, which draws its text, read with Ctrl+C; empty when
 /// nothing is highlighted, `None` when the box is not in Google Docs (there Ctrl+C can mean "stop").
+/// With the text comes what Replace would lose or refuse, when there is something to say.
 /// With `swap` = (text that the answer is for, answer) it then pastes the answer over the highlight,
 /// but only while the highlight is still that text. Only for a tool or Replace that the person pressed.
-pub fn highlighted(el: &Element, swap: Option<(String, String)>) -> Result<Option<String>> {
+pub fn highlighted(el: &Element, swap: Option<(String, String)>) -> Result<Option<(String, Option<&'static str>)>> {
     // Two at once would save and put back each other's clipboard.
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let el = el.clone();

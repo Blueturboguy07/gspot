@@ -8,7 +8,7 @@ import * as I from "../../components/icons";
 import { RewriteResult, wordsNow } from "./Rewrite";
 
 export function Translate({ ctx }: { ctx: Ctx }) {
-  const f = useFeature<{ translation: string; detected_language: string; idioms: { text: string; meaning: string; origin: string; example: string }[]; used_selection: boolean; original?: string }>("translate", ["Detecting language", "Translating"]);
+  const f = useFeature<{ translation: string; detected_language: string; idioms: { text: string; meaning: string; origin: string; example: string }[]; used_selection: boolean; original?: string; replace_note?: string | null }>("translate", ["Detecting language", "Translating"]);
   const target = ctx.settings.target_language;
   if (!ctx.doc) return <NoDoc ctx={ctx} />;
   const doc = ctx.doc;
@@ -25,7 +25,7 @@ export function Translate({ ctx }: { ctx: Ctx }) {
         : f.data ? (
           <>
             <div className="section-label">{f.data.detected_language ? `${f.data.detected_language} → ${target}` : target}</div>
-            <RewriteResult ctx={ctx} madeFor={f.madeFor!} source={f.data.original} rewritten={f.data.translation} usedSelection={f.data.used_selection} onBack={f.reset} />
+            <RewriteResult ctx={ctx} madeFor={f.madeFor!} source={f.data.original} note={f.data.replace_note} rewritten={f.data.translation} usedSelection={f.data.used_selection} onBack={f.reset} />
             {f.data.idioms?.map((id, i) => (
               <div className="card" key={i} style={{ marginTop: 12 }}><div className="card__title" style={{ fontSize: 15 }}>“{id.text}”</div>
                 {id.meaning && <div className="card__desc"><b>Meaning</b> <i>{id.meaning}</i></div>}
