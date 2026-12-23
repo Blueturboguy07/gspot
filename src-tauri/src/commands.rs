@@ -484,9 +484,13 @@ pub fn get_settings(state: State<'_, Shared>) -> Settings {
 
 #[tauri::command]
 pub fn set_settings(app: AppHandle, state: State<'_, Shared>, settings: Settings) -> Result<(), String> {
+    // Docking moves the panel to the edge. On Windows that is only for a new side: after any other
+    // setting it jumped over the document, out from under the pointer, and could fold.
+    let redock;
     {
         let mut st = state.lock().unwrap();
         let before = st.settings.llm.provider.clone();
+        redock = cfg!(not(windows)) || st.settings.dock_side != settings.dock_side;
         st.settings = settings.clone();
         settings::save(&st.settings).map_err(err)?;
         // Re-apply the dismissed filter.
@@ -494,7 +498,9 @@ pub fn set_settings(app: AppHandle, state: State<'_, Shared>, settings: Settings
         // Settings → AI is the same answer the gate asked for: keep the two in step.
         crate::publik::sync_choice(&before, &st.settings.llm.provider);
     }
-    crate::overlay::dock_panel(&app, &settings.dock_side);
+    if redock {
+        crate::overlay::dock_panel(&app, &settings.dock_side);
+    }
     let _ = app.emit("settings://changed", &settings);
     Ok(())
 }
