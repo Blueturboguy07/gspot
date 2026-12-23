@@ -16,7 +16,7 @@ export function wordsNow(d: Doc, whole = false): MadeFor {
   return !whole && d.selected_text.trim() ? { doc: d.id, start: d.sel_start, end: d.sel_end, text: d.selected_text } : { doc: d.id, start: 0, end: d.text.length, text: d.text };
 }
 
-export function RewriteResult({ ctx, madeFor, source, note, rewritten, usedSelection, onBack }: { ctx: Ctx; madeFor: MadeFor; source?: string; /** What Replace will lose or refuse. */ note?: string | null; rewritten: string; usedSelection: boolean; onBack: () => void }) {
+export function RewriteResult({ ctx, madeFor, source, note, blocked, rewritten, usedSelection, onBack }: { ctx: Ctx; madeFor: MadeFor; source?: string; /** What Replace will lose or refuse. */ note?: string | null; /** Replace would refuse. */ blocked?: boolean; rewritten: string; usedSelection: boolean; onBack: () => void }) {
   const [showDiff, setShowDiff] = useState(false);
   const [busy, setBusy] = useState(false);
   const apply = async () => {
@@ -40,7 +40,7 @@ export function RewriteResult({ ctx, madeFor, source, note, rewritten, usedSelec
       <div className="result-box">{showDiff ? <Diff a={source ?? madeFor.text} b={rewritten} /> : rewritten}</div>
       {note && <div className="notice" style={{ marginTop: 10 }}>{note}</div>}
       <div className="row-actions">
-        <button className="btn btn--primary" disabled={busy} onClick={apply}>Replace {usedSelection ? "selection" : "text"}</button>
+        <button className="btn btn--primary" disabled={busy || blocked} onClick={apply}>Replace {usedSelection ? "selection" : "text"}</button>
         <button className="btn btn--outline" onClick={() => navigator.clipboard.writeText(rewritten).then(() => ctx.toast("Copied"))}>Copy</button>
         <button className="btn btn--ghost" onClick={() => setShowDiff((v) => !v)}>{showDiff ? "Hide changes" : "Show changes"}</button>
         <button className="btn btn--ghost" onClick={onBack}>Back</button>
@@ -50,7 +50,7 @@ export function RewriteResult({ ctx, madeFor, source, note, rewritten, usedSelec
 }
 
 export function Paraphraser({ ctx }: { ctx: Ctx }) {
-  const f = useFeature<{ rewritten: string; summary: string; style: string; used_selection: boolean; original?: string; replace_note?: string | null }>("paraphrase", ["Reading your text", "Rewriting", "Polishing"]);
+  const f = useFeature<{ rewritten: string; summary: string; style: string; used_selection: boolean; original?: string; replace_note?: string | null; replace_blocked?: boolean }>("paraphrase", ["Reading your text", "Rewriting", "Polishing"]);
   const [style, setStyle] = useState<string | null>(null);
   if (!ctx.doc) return <NoDoc ctx={ctx} />;
   const words = wordsNow(ctx.doc);
@@ -63,7 +63,7 @@ export function Paraphraser({ ctx }: { ctx: Ctx }) {
         </Hero>
         {f.loading ? <Steps steps={["Reading your text", "Rewriting", "Polishing"]} active={f.step} />
         : f.error ? <ErrorNotice ctx={ctx} error={f.error} />
-        : f.data ? <RewriteResult ctx={ctx} madeFor={f.madeFor!} source={f.data.original} note={f.data.replace_note} rewritten={f.data.rewritten} usedSelection={f.data.used_selection} onBack={f.reset} />
+        : f.data ? <RewriteResult ctx={ctx} madeFor={f.madeFor!} source={f.data.original} note={f.data.replace_note} blocked={f.data.replace_blocked} rewritten={f.data.rewritten} usedSelection={f.data.used_selection} onBack={f.reset} />
         : (
           <>
             <div className="section-label">Change writing style</div>
@@ -78,7 +78,7 @@ export function Paraphraser({ ctx }: { ctx: Ctx }) {
 }
 
 export function Humanizer({ ctx }: { ctx: Ctx }) {
-  const f = useFeature<{ rewritten: string; changes: string[]; voice: string; used_selection: boolean; original?: string; replace_note?: string | null }>("humanize", ["Analyzing your document", "Adopting the voice", "Humanizing"]);
+  const f = useFeature<{ rewritten: string; changes: string[]; voice: string; used_selection: boolean; original?: string; replace_note?: string | null; replace_blocked?: boolean }>("humanize", ["Analyzing your document", "Adopting the voice", "Humanizing"]);
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [sample, setSample] = useState("");
@@ -102,7 +102,7 @@ export function Humanizer({ ctx }: { ctx: Ctx }) {
         : f.data ? (
           <>
             <div className="section-label">Rewritten in {f.data.voice}</div>
-            <RewriteResult ctx={ctx} madeFor={f.madeFor!} source={f.data.original} note={f.data.replace_note} rewritten={f.data.rewritten} usedSelection={f.data.used_selection} onBack={f.reset} />
+            <RewriteResult ctx={ctx} madeFor={f.madeFor!} source={f.data.original} note={f.data.replace_note} blocked={f.data.replace_blocked} rewritten={f.data.rewritten} usedSelection={f.data.used_selection} onBack={f.reset} />
             {f.data.changes?.length ? <ul style={{ color: "var(--text-subdued)", fontSize: 14, paddingLeft: 18, marginTop: 14 }}>{f.data.changes.map((c, i) => <li key={i}>{c}</li>)}</ul> : null}
           </>
         ) : creating ? (

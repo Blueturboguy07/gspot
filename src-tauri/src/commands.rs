@@ -90,7 +90,7 @@ pub fn replace_range_inner(app: &AppHandle, shared: &Shared, start: usize, end: 
     }
     #[cfg(windows)]
     if let Some(source) = source {
-        crate::uia::highlighted(&el, Some((source.into(), text.into()))).map_err(err)?.ok_or("This answer is for text in Google Docs. Highlight that text there again, then press Replace.")?;
+        let _ = crate::uia::highlighted(&el, Some((source.into(), text.into()))).map_err(err)?.ok_or("This answer is for text in Google Docs. Highlight that text there again, then press Replace.")?;
         return Ok(crate::apply::ApplyResult { method: crate::apply::Method::Paste, new_text: text.into() });
     }
     #[cfg(not(windows))]
@@ -172,7 +172,7 @@ fn read_highlighted(shared: &Shared, name: &str, args: Value) -> Result<Value, S
     if !started || args["text"].is_string() || !doc.active || !doc.text.is_empty() {
         return Ok(args);
     }
-    let Some((text, note)) = crate::uia::highlighted(&el, None).map_err(err)? else { return Ok(args) };
+    let Some((text, check)) = crate::uia::highlighted(&el, None).map_err(err)? else { return Ok(args) };
     if text.trim().is_empty() {
         return Err(NO_TEXT.into());
     }
@@ -184,7 +184,9 @@ fn read_highlighted(shared: &Shared, name: &str, args: Value) -> Result<Value, S
     let mut args = if args.is_object() { args } else { json!({}) };
     args["text"] = json!(text);
     args["highlighted"] = json!(true);
-    args["replace_note"] = json!(note);
+    // `Err`: Replace would refuse this highlight, and the panel says so before it is pressed.
+    args["replace_blocked"] = json!(check.is_err());
+    args["replace_note"] = json!(check.unwrap_or_else(Some));
     Ok(args)
 }
 
@@ -389,6 +391,7 @@ pub async fn run_feature_inner(app: &AppHandle, shared: &Shared, name: &str, arg
     if args["highlighted"] == true {
         out["original"] = args["text"].clone();
         out["replace_note"] = args["replace_note"].clone();
+        out["replace_blocked"] = args["replace_blocked"].clone();
     }
     let _ = app;
     Ok(out)

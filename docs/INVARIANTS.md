@@ -1,0 +1,45 @@
+# Invariants
+
+## Google Docs on Windows: highlight and Replace (`src-tauri/src/uia.rs`)
+
+Measurements behind these rules: `docs/GOOGLE-DOCS-CLIPBOARD.md`.
+
+A document `D` is a string. A break is `¶` (new paragraph) or `↓` (Shift+Enter, same paragraph).
+The highlight is `D[i,j) = b₀ l₁ b₁ … lₙ bₙ`, where each `lₖ` is a non-blank line and each `bₖ` a
+string of breaks. `c` and `h` are the plain text and HTML that Ctrl+C gives for it, `a` is the
+answer, `m₁ … mₘ` are the non-blank lines of `a`.
+
+**GD1. Exact replace.** For every highlight that is not refused (GD2) and every `a` that differs from it:
+
+    D' = D[0,i) · s · D[j,|D|)
+    m = n:  s = b₀ m₁ b₁ … mₙ bₙ
+    m ≠ n:  s = b₀ a bₙ,   and  (no empty line inside D[i,j))  ⇒  (no empty line in s)
+
+`m₁` keeps the leading spaces of `l₁`, `mₙ` the trailing spaces of `lₙ`. No break is added or removed
+outside what `a` itself brings when `m ≠ n`. A highlight inside one table cell has `b₀ = bₙ = ∅`.
+
+**GD1a. What is pasted.** `p = s` without one final `¶` of `bₙ` (the paste leaves that one in the
+document). `¶ ∈ p ∨ ↓ ∈ p` ⇒ the clipboard carries `p` as HTML too: one span with no style but
+`white-space:pre-wrap` for each line, `<br>` between lines. No foreign formatting.
+
+**GD2. Refusals.** `refused(c,h)` ⇔ `h` has a picture ∨ the highlight holds more than one table cell,
+or a cell and text beside the table ∨ (`c` starts with a break ∧ `h` does not). Highlights of several
+paragraphs, headings and list items are not refused. `refused(c,h)` ⇒ the panel shows why and the
+Replace button is disabled before it is pressed. Nothing is pasted when the highlight changed, another
+window is in front, or the document did not take it (Viewing mode).
+
+**GD6. A double click is one press.** For presses at `t₀` and `t₁` with `t₁ − t₀ < 500 ms`: the
+document and the message are those of one press. GSpot takes the document no earlier than
+`t₀ + 500 ms`.
+
+**GD7. What Replace reports.** Let `x` be the Ctrl+C after the paste, and `w(s)` be `s` with `↓` read
+as `¶` and the outer breaks cut.
+
+    success            ⇔  x = ∅  ∨  (x ≠ c ∧ w(x) = w(p))
+    "did not take it"  ⇔  x = c
+    "could not see"    otherwise
+
+**GD9. The formatting warning.** For a highlight that is not refused, the warning shows ⇔ `h` has a
+link, bold, italic or underline tag, or two non-blank runs of text in it differ in list item, block
+(paragraph or heading level) or span style. A highlight that looks the same all through keeps its
+look, so it has no warning.

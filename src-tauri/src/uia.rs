@@ -940,12 +940,17 @@ impl Drop for SavedClipboard {
     }
 }
 
-/// Replace pastes plain text. `Err` says why that would damage the document, `Ok` what formatting of
-/// the highlight it loses. Both are read from the HTML that the page copies with the text.
-fn replace_check(text: &str, html: &str) -> Result<Option<&'static str>, &'static str> {
-    // Windows puts a header before the page, and marks where the highlight starts and ends.
+/// The part of the copied HTML that is the highlight, ready to be searched: Windows puts a header
+/// before the page, and marks where the highlight starts and ends.
+fn fragment(html: &str) -> String {
     let html = html.split_once("<!--StartFragment-->").map_or(html, |(_, rest)| rest.split("<!--EndFragment-->").next().unwrap_or(rest));
-    let html = html.to_ascii_lowercase().replace(": ", ":");
+    html.to_ascii_lowercase().replace(": ", ":")
+}
+
+/// `Err` says why Replace would damage the document, `Ok` what formatting of the highlight it loses.
+/// Both are read from the HTML that the page copies with the text.
+fn replace_check(text: &str, html: &str) -> Result<Option<&'static str>, &'static str> {
+    let html = fragment(html);
     if html.contains("<img") {
         return Err("Replace would delete the picture in this highlight, so highlight only text and start the tool again, or press Copy and paste it yourself.");
     }
@@ -954,28 +959,124 @@ fn replace_check(text: &str, html: &str) -> Result<Option<&'static str>, &'stati
     if cells > 1 || cells == 1 && beside_table(&html) {
         return Err("Replace would break the table, so highlight text inside one cell and start the tool again, or press Copy and paste it yourself.");
     }
-    // Google Docs writes line breaks at the ends of the plain text that the highlight does not have:
-    // pasting them back splits a word or adds empty lines. In one cell they are dropped instead.
-    let inside = text.trim();
-    let before = &text[..text.len() - text.trim_start().len()];
-    let after = &text[text.trim_end().len()..];
-    if html.contains("docs-internal-guid") && (cells == 0 && before.contains('\n') || after.contains('\n') && inside.contains('\n')) {
-        return Err("Replace would change the line breaks here, so highlight words inside one paragraph and start the tool again, or press Copy and paste it yourself.");
+    // Google Docs starts the plain text with a line break only where its HTML has one too, except in a table.
+    if cells == 0 && html.contains("docs-internal-guid") && text.starts_with(['\r', '\n']) && line_breaks(&html)[0].is_empty() {
+        return Err("Replace would change the line breaks here, so start the highlight at the first word and start the tool again, or press Copy and paste it yourself.");
     }
-    // Docs wraps every copy in a <b> of normal weight, so bold is judged by the weight.
-    let formats = ["<h1", "<h2", "<h3", "<h4", "<h5", "<h6", "<ul", "<ol", "<a ", "<b>", "<strong", "<i>", "<em>", "<u>", "font-weight:bold", "font-weight:700", "font-weight:800", "font-weight:900", "font-style:italic", "text-decoration:underline", "text-decoration:line-through"];
-    let lost = formats.iter().any(|f| html.contains(f)) || html.split("<span").skip(1).any(|span| styled(span.split('>').next().unwrap_or_default()));
-    Ok(lost.then_some("Replace pastes plain text, so bold, links and other formatting in the highlight will be lost."))
+    // A paste takes the formatting of the place where the highlight starts: what is the same all through stays.
+    let lost = ["<a ", "<b>", "<strong", "<i>", "<em>", "<u>"].iter().any(|f| html.contains(f)) || mixed(&html);
+    Ok(lost.then_some("Replace cannot keep links or mixed formatting, so some formatting in this highlight will be lost."))
 }
 
-/// Does this span color, mark, raise or lower its words? Docs writes all of these for plain words too.
-fn styled(span: &str) -> bool {
-    span.split(['"', '\'', ';']).filter_map(|rule| rule.split_once(':')).any(|(name, value)| match name.trim() {
-        "color" => !["#000000", "#000", "black", "rgb(0, 0, 0)", "rgb(0,0,0)", "inherit", "initial"].contains(&value.trim()),
-        "background-color" => !["transparent", "inherit", "initial"].contains(&value.trim()),
-        "vertical-align" => ["super", "sub"].contains(&value.trim()),
-        _ => false,
+/// Do the words of the highlight differ in how they look (bold, color, font, heading, list level)?
+fn mixed(html: &str) -> bool {
+    let (mut item, mut block, mut span) = ("", "", "");
+    let mut first = None;
+    html.split('<').skip(1).any(|piece| {
+        let (tag, words) = piece.split_once('>').unwrap_or((piece, ""));
+        match tag.split(' ').next().unwrap_or_default() {
+            "li" => item = tag,
+            "/li" => item = "",
+            "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => block = tag,
+            "/p" | "/h1" | "/h2" | "/h3" | "/h4" | "/h5" | "/h6" => block = "",
+            "span" => span = tag,
+            "/span" => span = "",
+            _ => {}
+        }
+        !words.trim().is_empty() && *first.get_or_insert((item, block, span)) != (item, block, span)
     })
+}
+
+/// The line breaks of a highlight, read from its HTML: the ones before its first line, after each
+/// line, and after the last. "\n" starts a paragraph or is an empty one, "\u{b}" is a break inside a
+/// paragraph (Shift+Enter). The plain text of a copy writes both as "\r\n", and some twice.
+fn line_breaks(html: &str) -> Vec<String> {
+    let mut breaks = vec![String::new()];
+    let (mut in_span, mut words) = (false, false);
+    for piece in html.split('<').skip(1) {
+        let (tag, after) = piece.split_once('>').unwrap_or((piece, ""));
+        in_span = tag.starts_with("span") || in_span && tag != "/span";
+        let br = tag.starts_with("br") && !tag.contains("apple-interchange-newline");
+        if br || matches!(tag, "/p" | "/h1" | "/h2" | "/h3" | "/h4" | "/h5" | "/h6") {
+            if std::mem::take(&mut words) {
+                breaks.push(String::new());
+            }
+            if let Some(last) = breaks.last_mut() {
+                last.push(if br && in_span { '\u{b}' } else { '\n' });
+            }
+        }
+        words |= !after.trim().is_empty();
+    }
+    if words {
+        breaks.push(String::new());
+    }
+    breaks
+}
+
+/// What to paste over `source` (the highlight's plain text, with its `html`) so that only its words
+/// become `answer`: its own line breaks and outer spaces stay. `None` when `answer` is the same text.
+fn replacement(source: &str, html: &str, answer: &str) -> Option<String> {
+    let plain = source.replace('\r', "");
+    // A model likes to add empty lines between paragraphs: none where the highlight has none.
+    let mut answer = answer.replace('\r', "").trim().to_string();
+    while !plain.trim().contains("\n\n") && answer.contains("\n\n") {
+        answer = answer.replace("\n\n", "\n");
+    }
+    if answer == plain.trim() {
+        return None;
+    }
+    let filled = |line: &&str| !line.trim().is_empty();
+    let lines: Vec<&str> = plain.split('\n').filter(filled).collect();
+    let html = fragment(html);
+    let mut breaks = line_breaks(&html);
+    if breaks.len() != lines.len() + 1 {
+        // The HTML does not go with the text: take the breaks of the text itself.
+        breaks = vec![String::new()];
+        for (i, line) in plain.split('\n').enumerate() {
+            if let (true, Some(last)) = (i > 0, breaks.last_mut()) {
+                last.push('\n');
+            }
+            if filled(&line) {
+                breaks.push(String::new());
+            }
+        }
+    }
+    // As many lines as the highlight has: each goes where one of its lines was.
+    let new: Vec<&str> = answer.split('\n').filter(filled).collect();
+    let body = if new.len() == lines.len() { new.iter().enumerate().map(|(i, line)| format!("{}{line}", if i > 0 { &breaks[i] } else { "" })).collect() } else { answer.clone() };
+    let first = lines.first().copied().unwrap_or_default();
+    let last = lines.last().copied().unwrap_or_default();
+    let (indent, trail) = (&first[..first.len() - first.trim_start().len()], &last[last.trim_end().len()..]);
+    // In a table cell the line breaks around the text belong to the table.
+    let (mut lead, mut tail) = (String::new(), String::new());
+    if !html.contains("<td") {
+        lead = breaks[0].clone();
+        tail = breaks.last().cloned().unwrap_or_default();
+        // A paste leaves the break that ends the highlight's last paragraph: not pasted again.
+        if tail.ends_with('\n') {
+            tail.pop();
+        }
+    }
+    Some(format!("{lead}{indent}{body}{trail}{tail}"))
+}
+
+/// `text` as the Windows "HTML Format": a span without a style of its own for each line, so that the
+/// words take the formatting of the place, and "<br>" between the lines.
+fn cf_html(text: &str) -> String {
+    let line = |l: &str| {
+        if l.is_empty() {
+            return String::new();
+        }
+        let l = l.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace(' ', "&#160;").replace('\u{b}', "&#11;");
+        format!("<span style=\"white-space:pre-wrap\">{l}</span>")
+    };
+    let (open, close) = ("<html><body>\r\n<!--StartFragment-->", "<!--EndFragment-->\r\n</body></html>");
+    let inside = text.split('\n').map(line).collect::<Vec<_>>().join("<br>");
+    // The header says at which bytes the page and the highlight start and end; its length never changes.
+    let header = |a: usize, b: usize, c: usize, d: usize| format!("Version:0.9\r\nStartHTML:{a:010}\r\nEndHTML:{b:010}\r\nStartFragment:{c:010}\r\nEndFragment:{d:010}\r\n");
+    let start = header(0, 0, 0, 0).len();
+    let from = start + open.len();
+    header(start, from + inside.len() + close.len(), from, from + inside.len()) + open + &inside + close
 }
 
 /// Is there a paragraph or a word before or after the table?
@@ -988,6 +1089,9 @@ fn beside_table(html: &str) -> bool {
         part.contains("<p") || part.split('<').enumerate().any(words)
     })
 }
+
+/// The highlighted text, and what `replace_check` says of it.
+pub type Highlight = (String, Result<Option<&'static str>, &'static str>);
 
 /// Press Ctrl+C and take the text and its HTML off the clipboard the moment that the page lets go of
 /// it, before the clipboard history reads it. Empty when nothing is highlighted, `None` when that could not be
@@ -1036,36 +1140,29 @@ fn copy_highlight(wait: Duration) -> Option<(String, String)> {
 }
 
 /// Copy the highlight and, with `swap`, paste the answer over it (see `highlighted`). Leaves its own text on the clipboard.
-fn copy_and_swap(ready: &dyn Fn() -> bool, swap: Option<(String, String)>) -> Result<Option<(String, Option<&'static str>)>> {
+fn copy_and_swap(ready: &dyn Fn() -> bool, swap: Option<(String, String)>) -> Result<Option<Highlight>> {
     let asked = Instant::now();
     let wait = Duration::from_millis(2_500);
     let (copied, html) = copy_highlight(wait).unwrap_or_default();
     // Longer than `wait` was the clipboard, not the page.
     let took = asked.elapsed().min(wait);
     let check = replace_check(&copied, &html);
-    // A tool that only reads hears what Replace will not be able to keep.
-    let Some((source, answer)) = swap else { return Ok(Some((copied, check.unwrap_or_else(Some)))) };
+    // A tool that only reads hears what Replace will not be able to do.
+    let Some((source, answer)) = swap else { return Ok(Some((copied, check))) };
     if copied != source {
         return Err(anyhow!("The highlighted text is not the text that this answer is for. Highlight that text again, then press Replace."));
     }
     check.map_err(|why| anyhow!(why))?;
-    // The highlight can start or end with line breaks or spaces: keep them. In a table cell those
-    // line breaks belong to the cell and are not pasted again.
-    let keep = |end: &str| if html.contains("<td") { end.replace(['\r', '\n'], "") } else { end.to_string() };
-    let lead = keep(&source[..source.len() - source.trim_start().len()]);
-    let tail = keep(&source[source.trim_end().len()..]);
-    // A model likes to add empty lines between paragraphs: none where the highlight has none.
-    let plain = source.replace('\r', "");
-    let mut answer = answer.replace('\r', "").trim().to_string();
-    while !plain.trim().contains("\n\n") && answer.contains("\n\n") {
-        answer = answer.replace("\n\n", "\n");
-    }
-    if answer == plain.trim() {
-        return Err(anyhow!("The new text is the same as the highlighted text, so there is nothing to replace."));
-    }
+    let new = replacement(&source, &html, &answer).ok_or_else(|| anyhow!("The new text is the same as the highlighted text, so there is nothing to replace."))?;
     {
         let _open = open_clipboard().ok_or_else(|| anyhow!("Another program is using the clipboard. Try again."))?;
-        raw::set_string(&format!("{lead}{answer}{tail}")).map_err(|e| anyhow!("GSpot could not use the clipboard: {e}"))?;
+        let unused = |e| anyhow!("GSpot could not use the clipboard: {e}");
+        raw::set_string(&new).map_err(unused)?;
+        // Google Docs adds a paragraph to a pasted plain text that has line breaks; this HTML it pastes as it is.
+        if new.contains('\n') {
+            let format = raw::register_format("HTML Format").ok_or_else(|| anyhow!("GSpot could not use the clipboard. Try again."))?;
+            raw::set_without_clear(format.get(), cf_html(&new).as_bytes()).map_err(unused)?;
+        }
         keep_out_of_history();
     }
     sleep(Duration::from_millis(60));
@@ -1083,20 +1180,23 @@ fn copy_and_swap(ready: &dyn Fn() -> bool, swap: Option<(String, String)>) -> Re
         freed
     };
     // The page cannot be read back. But a paste ends the highlight, and Ctrl+C then copies
-    // nothing; a document that only shows its text keeps the highlight.
+    // nothing; a document that only shows its text keeps the highlight. In a table cell Google
+    // Docs leaves the new text highlighted.
+    let words = |s: &str| s.replace('\r', "").replace('\u{b}', "\n").trim_matches('\n').to_string();
     match (free && ready()).then(|| copy_highlight(Duration::from_millis(500) + took * 3)).flatten() {
-        Some((now, _)) if now.is_empty() => Ok(Some((copied, None))),
+        Some((now, _)) if now.is_empty() => Ok(Some((copied, Ok(None)))),
         Some((now, _)) if now == source => Err(anyhow!("This document did not take the new text. Check that you can edit it, and that it is not in Viewing mode.")),
+        Some((now, _)) if words(&now) == words(&new) => Ok(Some((copied, Ok(None)))),
         _ => Err(anyhow!("GSpot pasted the new text, but could not see if the document took it. Look at your document.")),
     }
 }
 
 /// The highlighted text of a Google Docs page, which draws its text, read with Ctrl+C; empty when
 /// nothing is highlighted, `None` when the box is not in Google Docs (there Ctrl+C can mean "stop").
-/// With the text comes what Replace would lose or refuse, when there is something to say.
+/// With the text comes what Replace would lose (`Ok`) or why it would refuse (`Err`).
 /// With `swap` = (text that the answer is for, answer) it then pastes the answer over the highlight,
 /// but only while the highlight is still that text. Only for a tool or Replace that the person pressed.
-pub fn highlighted(el: &Element, swap: Option<(String, String)>) -> Result<Option<(String, Option<&'static str>)>> {
+pub fn highlighted(el: &Element, swap: Option<(String, String)>) -> Result<Option<Highlight>> {
     // Two at once would save and put back each other's clipboard.
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let el = el.clone();
@@ -1104,6 +1204,11 @@ pub fn highlighted(el: &Element, swap: Option<(String, String)>) -> Result<Optio
         .name("highlighted".into())
         .spawn(move || {
             let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+            // A double click on Replace is one press. Its second click brings the panel back in
+            // front, so the document is taken after it: Windows' double-click time is 500 ms.
+            if swap.is_some() {
+                sleep(Duration::from_millis(500));
+            }
             let watcher = Watcher::new();
             if !watcher.in_google_docs(&el) {
                 return Ok(None);
