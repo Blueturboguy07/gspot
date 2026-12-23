@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { IS_WINDOWS } from "../lib/platform";
 import { ipc, on } from "../lib/ipc";
 import type { Alert, AppState, Doc, MadeFor, PublikStatus, Score, Session, Settings, Status, View } from "../lib/types";
 import * as I from "../components/icons";
@@ -40,6 +41,9 @@ function initialView(): View {
   return "review";
 }
 
+/** Windows: whether the tool in front has an answer, or one on its way, and for which text box. */
+const held = { on: false, box: "", front: "" };
+
 export function Panel() {
   const [state, setState] = useState<AppState | null>(null);
   const [view, setView] = useState<View>(initialView);
@@ -56,7 +60,9 @@ export function Panel() {
       on<Alert[]>("host://alerts", (alerts) => setState((s) => (s ? { ...s, alerts } : s))),
       on<Status>("host://status", (status) => setState((s) => (s ? { ...s, status } : s))),
       on<{ start: number; end: number; text: string }>("host://selection", (sel) => setState((s) => (s && s.doc ? { ...s, doc: { ...s.doc, sel_start: sel.start, sel_end: sel.end, selected_text: sel.text } } : s))),
-      on<{ view: View }>("panel://view", (p) => setView(p.view)),
+      // A click in the page folds the panel, and the tab and the G button open it at the review
+      // list: on Windows that would lose the answer in front, so the tool stays.
+      on<{ view: View }>("panel://view", (p) => setView((now) => (IS_WINDOWS && p.view === "review" && held.on && held.box === held.front ? now : p.view))),
       on<Settings>("settings://changed", (settings) => setState((s) => (s ? { ...s, settings } : s))),
     ];
     const t = window.setInterval(refresh, 4000);
@@ -69,10 +75,13 @@ export function Panel() {
     ipc.runFeature<Score>("score").then((score) => setState((s) => (s ? { ...s, score } : s))).catch(() => {});
   }, [state?.doc?.version, state?.alerts.length]);
 
+  held.front = state?.doc?.id ?? "";
+
   const toast = useCallback((m: string) => {
     setToastMsg(m);
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToastMsg(null), 2800);
+    // Time to read the whole sentence.
+    toastTimer.current = window.setTimeout(() => setToastMsg(null), IS_WINDOWS ? Math.max(2800, m.length * 60) : 2800);
   }, []);
 
   const updateSettings = useCallback(async (patch: Partial<Settings>) => {
@@ -265,6 +274,7 @@ export function useFeature<T>(name: string, steps: string[]) {
   const last = useRef(0);
   const run = useCallback(async (args: Record<string, unknown> = {}, madeFor?: MadeFor) => {
     const turn = ++last.current;
+    held.box = held.front;
     setLoading(true); setError(null); setStep(0);
     const t = window.setInterval(() => setStep((s) => Math.min(s + 1, steps.length - 1)), 1400);
     try {
@@ -278,5 +288,7 @@ export function useFeature<T>(name: string, steps: string[]) {
     }
   }, [name, steps.length]);
   const reset = () => { last.current++; setLoading(false); setAnswer(null); setError(null); };
+  const has = loading || answer !== null;
+  useEffect(() => { held.on = has; return () => { held.on = false; }; }, [has]);
   return { data: answer?.data ?? null, madeFor: answer?.madeFor, error, loading, step, run, reset };
 }
