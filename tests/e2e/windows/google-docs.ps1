@@ -121,12 +121,32 @@ function Test-GoogleDocs([string]$Edge) {
 
   # The clipboard of the person: formatted text and a format of another program.
   $own = [byte[]](1..200)
-  function Person-Copies {
-    $d = New-Object System.Windows.Forms.DataObject
-    $d.SetData("UnicodeText", "a phone number")
-    $d.SetData("HTML Format", "Version:0.9`r`nStartHTML:0000000055`r`nEndHTML:0000000076`r`n<b>a phone number</b>")
-    $d.SetData("GSpot e2e format", (New-Object System.IO.MemoryStream (, $own)))
-    [System.Windows.Forms.Clipboard]::SetDataObject($d, $true, 20, 100)
+  # They copy in a program of their own that stays open and answers Windows, as programs do. This script
+  # must not own the clipboard: it answers nothing while it waits for GSpot, and Windows lets another
+  # program (Edge) empty the clipboard only after the owner was told, so the first copy took seconds.
+  # With -Busy the program copies and then answers nothing to Windows at all (a real Sleep, which handles
+  # no message): a program that is busy when the person goes on to GSpot.
+  function Person-Copies([switch]$Busy) {
+    if ($script:docsPerson) { Stop-Process -Id $script:docsPerson.Id -Force -ErrorAction SilentlyContinue }
+    $f = Join-Path $dir "person.ps1"; $flag = Join-Path $dir "copied.txt"
+    Remove-Item $flag -Force -ErrorAction SilentlyContinue
+    [System.IO.File]::WriteAllText($f, @'
+param([string]$Flag, [int]$Busy)
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -Namespace E2e -Name Kernel -MemberDefinition '[DllImport("kernel32.dll")] public static extern void Sleep(uint ms);'
+$d = New-Object System.Windows.Forms.DataObject
+$d.SetData("UnicodeText", "a phone number")
+$d.SetData("HTML Format", "Version:0.9`r`nStartHTML:0000000055`r`nEndHTML:0000000076`r`n<b>a phone number</b>")
+$d.SetData("GSpot e2e format", (New-Object System.IO.MemoryStream (, [byte[]](1..200))))
+[System.Windows.Forms.Clipboard]::SetDataObject($d, $true, 20, 100)
+[System.IO.File]::WriteAllText($Flag, "yes")
+if ($Busy) { [E2e.Kernel]::Sleep(600000) }
+[System.Windows.Forms.Application]::Run()
+'@)
+    $script:docsPerson = Start-Process powershell -NoNewWindow -PassThru -ArgumentList "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", "`"$f`"", "`"$flag`"", ([int][bool]$Busy)
+    if (-not (Wait-Until { Test-Path $flag } 20)) { throw "the person's program did not copy" }
+    $x = Clipboard-Difference
+    if ($x) { throw "the person's program did not copy: $x" }
   }
   function Clipboard-Difference {
     $d = Wait-Until { [System.Windows.Forms.Clipboard]::GetDataObject() } 5
@@ -139,6 +159,17 @@ function Test-GoogleDocs([string]$Edge) {
     [void]$o.Read($b, 0, 200)
     if (($b -join ",") -ne ($own -join ",")) { return "the format of the other program changed" }
     return ""
+  }
+  # "" when the program that owns the clipboard is one that answers Windows nothing now.
+  function Owner-Answers {
+    $owner = [E2e.Clip]::GetClipboardOwner()
+    if ($owner -eq [IntPtr]::Zero) { return "no program owns the clipboard" }
+    $reply = [UIntPtr]::Zero
+    if ([E2e.Clip]::SendMessageTimeout($owner, 0, [UIntPtr]::Zero, [IntPtr]::Zero, 2, 1000, [ref]$reply) -ne [IntPtr]::Zero) { return "the program that owns the clipboard answers" }
+    return ""
+  }
+  if (-not ("E2e.Clip" -as [type])) {
+    Add-Type -Namespace E2e -Name Clip -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetClipboardOwner(); [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr h, uint m, UIntPtr w, IntPtr l, uint flags, uint ms, out UIntPtr result);'
   }
   function Clipboard-Check([string]$After) {
     $x = Clipboard-Difference
@@ -216,6 +247,23 @@ function Test-GoogleDocs([string]$Edge) {
     }
     Clipboard-Check "eight tools"
 
+    # The program that the person copied from last is busy: it answers nothing to Windows.
+    $before = Docs-Show $dir $story $two
+    Person-Copies -Busy
+    $busy = Owner-Answers
+    if ($busy) { Fail "Google Docs: the busy program is busy" $busy } else { Pass "Google Docs: the busy program is busy" "" }
+    Remove-Item "$dir\heard.jsonl" -Force -ErrorAction SilentlyContinue
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    $r = Probe "/feature" @{ name = "paraphrase"; args = @{ style = "Simple" } }
+    $took = $clock.ElapsedMilliseconds
+    Start-Sleep -Milliseconds 800
+    $p = Docs-Page $dir
+    $sent = (Docs-Heard $dir) -join "`n"
+    if (-not $r.error -and (& $lf $r.original) -ceq $two -and $sent.Contains($river) -and $sent.Contains($rest) -and -not $sent.Contains("Chapter") -and ($p.copies - $before.copies) -eq 1 -and $p.text -ceq $story) { Pass "Google Docs: the first tool reads the highlight next to a busy program" "$took ms" } else { Fail "Google Docs: the first tool reads the highlight next to a busy program" "after $took ms: read '$($r.original)', model got '$sent', copies $($p.copies - $before.copies), error $($r.error)" }
+    Clipboard-Check "a tool next to a busy program"
+    # The next part starts from a program that answers again.
+    Person-Copies
+
     # By hand: the button in the panel, then Replace.
     [void](Docs-Show $dir $story $two)
     [void](Probe "/panel" @{ tucked = $false; view = "translate" })
@@ -235,7 +283,7 @@ function Test-GoogleDocs([string]$Edge) {
         Shot "07c-google-docs-replaced"
         # The highlight is gone now. Replace again must not write the answer a second time.
         Click-Element $rep
-        Start-Sleep -Milliseconds 3000
+        Start-Sleep -Milliseconds 6500
         if ((Docs-Page $dir).text -ceq $want) { Pass "Google Docs: a second Replace changes nothing" "" } else { Fail "Google Docs: a second Replace changes nothing" "page '$((Docs-Page $dir).text)'" }
       } else { Fail "Google Docs: the answer has a Replace button" "not found through UI Automation" }
     } else { Fail "Google Docs: the panel shows the styles" "no Simple button through UI Automation" }
@@ -350,6 +398,7 @@ function Test-GoogleDocs([string]$Edge) {
     Shot "fail-docs"
   } finally {
     if ($npw) { Stop-Process -Id $npw.Id -Force -ErrorAction SilentlyContinue }
+    if ($script:docsPerson) { Stop-Process -Id $script:docsPerson.Id -Force -ErrorAction SilentlyContinue }
     Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     foreach ($j in $jobs) { Stop-Job $j -ErrorAction SilentlyContinue; Remove-Job $j -Force -ErrorAction SilentlyContinue }
     if ($cert) { Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -Force -ErrorAction SilentlyContinue }

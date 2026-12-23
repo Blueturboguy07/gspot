@@ -36,6 +36,13 @@ pub mod world {
         pub copy_takes: u64,
         pub paste_takes: u64,
         pub stopped_programs: u32,
+        /// How long the browser has the clipboard open before its copy is there: what Windows does
+        /// while it waits for a busy program that owns the clipboard.
+        pub waits_for_owner: u64,
+        /// Another program opens the clipboard for this long, the moment that GSpot lets go of it after
+        /// it read the copy, or right after the paste.
+        pub grabbed_after_copy: u64,
+        pub grabbed_after_paste: u64,
     }
 
     impl Page {
@@ -68,6 +75,10 @@ pub mod world {
         pub names: HashMap<u32, String>,
         /// Every key press: which key, in which page.
         pub keys: Vec<(char, usize)>,
+        /// Set when a copy arrives: who has the clipboard open then closes it, and another program takes it.
+        pub grab_next: u64,
+        /// What GSpot told the panel by itself, as text.
+        pub told: Vec<String>,
         /// What the tools were given: (tool, text).
         pub asked: Vec<(String, String)>,
         later: Vec<(u64, Later)>,
@@ -127,12 +138,18 @@ pub mod world {
             self.clip = items;
             self.changes += 1;
         }
-        fn page_copies(&mut self, text: String) {
+        fn page_copies(&mut self, page: usize, text: String) {
             if self.open_by.is_some() || self.clip_taken_until > self.now {
-                return self.after(5, move |w| w.page_copies(text));
+                return self.after(5, move |w| w.page_copies(page, text));
+            }
+            let wait = std::mem::take(&mut self.pages[page].waits_for_owner);
+            if wait > 0 {
+                self.clip_taken_until = self.now + wait;
+                return self.after(wait, move |w| w.page_copies(page, text));
             }
             let html = self.register("HTML Format");
             self.set_clip(vec![(super::raw::TEXT, text.replace('\n', "\r\n").into_bytes()), (html, format!("<p>{text}</p>").into_bytes())]);
+            self.grab_next = self.pages[page].grabbed_after_copy;
         }
         fn page_pastes(&mut self, page: usize) {
             if self.open_by.is_some() || self.clip_taken_until > self.now {
@@ -140,6 +157,7 @@ pub mod world {
             }
             if let (Some(text), false) = (self.clip_text(), self.pages[page].view_only) {
                 self.pages[page].write(&text.replace("\r\n", "\n"));
+                self.clip_taken_until = self.now + self.pages[page].grabbed_after_paste;
             }
         }
         pub fn ctrl(&mut self, key: char) {
@@ -150,7 +168,7 @@ pub mod world {
                 ('C', Kind::Terminal) => self.pages[page].stopped_programs += 1,
                 ('C', _) if !p.highlighted().is_empty() => {
                     let text = p.highlighted().to_string();
-                    self.after(p.copy_takes, move |w| w.page_copies(text));
+                    self.after(p.copy_takes, move |w| w.page_copies(page, text));
                 }
                 ('V', _) => self.after(p.paste_takes, move |w| w.page_pastes(page)),
                 _ => {}
@@ -269,7 +287,12 @@ pub mod clipboard_win {
     }
     impl Drop for Clipboard {
         fn drop(&mut self) {
-            desk().open_by = None;
+            let mut d = desk();
+            d.open_by = None;
+            let grab = std::mem::take(&mut d.grab_next);
+            if grab > 0 {
+                d.clip_taken_until = d.now + grab;
+            }
         }
     }
 }
@@ -446,13 +469,17 @@ pub mod apply {
     }
 }
 
+/// GSpot's own counting of positions, as it is.
+#[path = "../../../src-tauri/src/textmap.rs"]
+pub mod textmap;
+
 pub mod platform {
     pub use super::uia::Element;
     /// The way for ordinary boxes: write into the range that GSpot read.
     pub fn replace_range(el: &Element, _pid: i32, start: usize, len: usize, new: &str, _before: &str) -> anyhow::Result<super::apply::ApplyResult> {
         let mut d = super::world::desk();
         let p = &mut d.pages[el.page()];
-        p.text.replace_range(start..start + len, new);
+        p.text = super::textmap::splice_utf16(&p.text, start, len, new);
         Ok(super::apply::ApplyResult { method: super::apply::Method::Ax, new_text: p.text.clone() })
     }
 }
@@ -467,11 +494,20 @@ pub mod commands {
 
     pub struct AppHandle;
     impl AppHandle {
-        fn emit<T>(&self, _event: &str, _payload: T) -> Result<(), ()> {
+        fn emit<T: Serialize>(&self, event: &str, payload: T) -> Result<(), ()> {
+            crate::world::desk().told.push(format!("{event} {}", serde_json::to_string(&payload).unwrap_or_default()));
             Ok(())
         }
     }
-    #[derive(Clone, Default)]
+    /// What Tauri hands to a command.
+    pub struct State<'a, T>(pub &'a T);
+    impl<T> std::ops::Deref for State<'_, T> {
+        type Target = T;
+        fn deref(&self) -> &T {
+            self.0
+        }
+    }
+    #[derive(Clone, Default, Serialize)]
     pub struct HostDoc {
         pub id: String,
         pub app_name: String,

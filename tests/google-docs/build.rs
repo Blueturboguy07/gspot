@@ -49,6 +49,9 @@ fn main() {
         "commands.rs",
         [
             one("fn err<"),
+            one("pub struct MadeFor"),
+            // The command that the panel calls, without the line that registers it with Tauri.
+            one("pub fn replace_range(").lines().filter(|l| !l.starts_with("#[cfg_attr(")).map(|l| format!("{l}\n")).collect(),
             take("commands.rs", &commands, "const NO_TEXT", "fn doc_snapshot(", "}"),
             one("pub fn replace_range_inner("),
             one("fn whole_args("),

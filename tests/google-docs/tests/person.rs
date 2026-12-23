@@ -2,7 +2,7 @@
 //! GSpot's tools and Replace. Each test looks at what the person can see afterwards: the document,
 //! the other boxes, the clipboard and the message.
 use gspot_google_docs_tests::{
-    commands::{answer_for, replace_range_inner, run_feature_inner, AppHandle, HostDoc, HostState, Shared},
+    commands::{answer_for, replace_range, replace_range_inner, run_feature_inner, AppHandle, HostDoc, HostState, MadeFor, Shared, State},
     raw::TEXT,
     uia::Element,
     world::{desk, new_desk, Kind, Page},
@@ -35,7 +35,7 @@ fn turn() -> MutexGuard<'static, ()> {
 }
 
 fn page(window: isize, kind: Kind, above: &[&'static str], text: &str) -> Page {
-    Page { window, kind, above: above.to_vec(), text: text.into(), highlight: (0, 0), password: false, view_only: false, copy_takes: 30, paste_takes: 40, stopped_programs: 0 }
+    Page { window, kind, above: above.to_vec(), text: text.into(), highlight: (0, 0), password: false, view_only: false, copy_takes: 30, paste_takes: 40, stopped_programs: 0, waits_for_owner: 0, grabbed_after_copy: 0, grabbed_after_paste: 0 }
 }
 /// Google Docs keeps its typing box in a frame that has no address.
 fn docs(text: &str) -> Page {
@@ -593,4 +593,220 @@ fn the_copied_text_is_off_the_clipboard_while_the_tool_works() {
     start(&shared, "paraphrase", json!({})).unwrap();
     // No waiting here: this is the moment that the answer is there.
     assert_eq!(desk().clip.iter().find(|(f, _)| *f == TEXT).map(|(_, b)| b.clone()), Some(b"a phone number".to_vec()));
+}
+
+// --- A busy program, and a clipboard that another program holds -------------------------------
+
+#[test]
+fn a_busy_program_that_was_copied_from_hides_nothing_and_costs_nothing() {
+    let _t = turn();
+    // Windows gives up on a program after 5 seconds; the browser has the clipboard open all that time.
+    for wait in [5_000, 5_300, 8_000] {
+        for (tool, args) in eight() {
+            let mut p = docs_with(STORY, RIVER);
+            p.waits_for_owner = wait;
+            new_desk(vec![p]);
+            let before = person_copied(&[("13", b"a phone number"), ("HTML Format", b"<b>a phone number</b>")]);
+            let out = start(&look(), tool, args).unwrap_or_else(|e| panic!("{tool}, busy for {wait} ms: {e}"));
+            desk().pass(30_000);
+            assert_eq!(out["original"], json!(RIVER), "{tool}, busy for {wait} ms");
+            assert_eq!(desk().asked, [(tool.to_string(), RIVER.to_string())], "{tool}, busy for {wait} ms");
+            assert_eq!(clipboard(), before, "{tool}, busy for {wait} ms");
+        }
+        // Replace after copying from a busy program still replaces the highlight and puts the clipboard back.
+        let mut p = docs_with(STORY, RIVER);
+        p.waits_for_owner = wait;
+        new_desk(vec![p]);
+        let before = person_copied(&[("13", b"a phone number"), ("HTML Format", b"<b>a phone number</b>")]);
+        replace(&look(), "New words.", RIVER).unwrap_or_else(|e| panic!("Replace, busy for {wait} ms: {e}"));
+        desk().pass(30_000);
+        assert_eq!(text_of(0), STORY.replace(RIVER, "New words."), "Replace, busy for {wait} ms");
+        assert_eq!(clipboard(), before, "Replace, busy for {wait} ms");
+    }
+}
+
+/// Everything that reached the person: the answer or the message, and what GSpot told the panel by itself.
+fn heard<T: std::fmt::Debug>(out: &T) -> String {
+    format!("{out:?} {}", desk().told.join(" ")).to_lowercase()
+}
+const TOLD: &str = "could not put back what you copied";
+
+#[test]
+fn a_clipboard_that_another_program_holds_for_a_while_comes_back() {
+    let _t = turn();
+    for hold in [300, 3_000, 12_000] {
+        let mut p = docs_with(STORY, RIVER);
+        p.grabbed_after_copy = hold;
+        new_desk(vec![p]);
+        let before = person_copied(&[("13", b"a phone number")]);
+        let out = start(&look(), "tone", json!({}));
+        desk().pass(60_000);
+        assert_eq!(clipboard(), before, "held for {hold} ms: {out:?}");
+        assert!(!heard(&out).contains(TOLD), "held for {hold} ms: it came back, so there is nothing to tell");
+    }
+}
+
+#[test]
+fn a_clipboard_that_cannot_come_back_is_told_to_the_person() {
+    let _t = turn();
+    let mut p = docs_with(STORY, RIVER);
+    p.grabbed_after_copy = 1_000_000_000;
+    new_desk(vec![p]);
+    person_copied(&[("13", b"a phone number")]);
+    let out = start(&look(), "tone", json!({}));
+    assert!(heard(&out).contains(TOLD), "a tool: {}", heard(&out));
+
+    let mut p = docs_with(STORY, RIVER);
+    p.grabbed_after_paste = 1_000_000_000;
+    new_desk(vec![p]);
+    person_copied(&[("13", b"a phone number")]);
+    let out = replace(&look(), "New words.", RIVER);
+    assert_eq!(text_of(0), STORY.replace(RIVER, "New words."));
+    assert!(heard(&out).contains(TOLD), "Replace: {}", heard(&out));
+}
+
+// --- The host checks which text an answer was made for ----------------------------------------
+
+/// Two ordinary programs, and in both the same words.
+fn two_apps(words: &str) -> Vec<Page> {
+    let mut a = notepad();
+    a.text = words.into();
+    let mut b = a.clone();
+    b.window = 3;
+    vec![a, b]
+}
+/// What the panel sends with a tool and with Replace: the box and its words, as it saw them.
+fn seen(doc: &str, text: &str, start: usize, end: usize) -> Value {
+    json!({"doc": doc, "text": text, "start": start, "end": end})
+}
+/// The person presses Replace: the command that the panel calls.
+fn press_replace(shared: &Shared, made_for: Value, start: usize, end: usize, answer: &str, source: Option<&str>) -> Result<(), String> {
+    let made_for: MadeFor = serde_json::from_value(made_for).expect("what the panel sends");
+    replace_range(AppHandle, State(shared), start, end, answer.into(), source.map(Into::into), made_for).map(|_| ())
+}
+/// Positions as the panel counts them: UTF-16 units.
+fn at(text: &str, words: &str) -> (usize, usize) {
+    let start = text[..text.find(words).unwrap()].encode_utf16().count();
+    (start, start + words.encode_utf16().count())
+}
+
+#[test]
+fn replace_writes_the_answer_into_the_box_that_it_was_made_for() {
+    let _t = turn();
+    let text = "\u{1f600} We met the new supplier on Monday.";
+    for words in [text, "the new supplier", "Monday."] {
+        let (a, b) = at(text, words);
+        new_desk(two_apps(text));
+        press_replace(&look(), seen("box0", words, a, b), a, b, "NEW", None).unwrap_or_else(|e| panic!("{words:?}: {e}"));
+        assert_eq!(text_of(0), text.replace(words, "NEW"), "{words:?}");
+        assert_eq!(text_of(1), text, "{words:?}");
+    }
+}
+
+#[test]
+fn an_answer_for_one_app_never_goes_to_another_app_with_the_same_words() {
+    let _t = turn();
+    for words in [NOTE, "the new supplier"] {
+        let (a, b) = at(NOTE, words);
+        new_desk(two_apps(NOTE));
+        desk().front = 1;
+        let said = press_replace(&look(), seen("box0", words, a, b), a, b, "NEW", None).expect_err("that is another program");
+        assert!(said.contains("other text"), "{said:?}");
+        assert_eq!((text_of(0), text_of(1)), (NOTE.to_string(), NOTE.to_string()), "{words:?}");
+    }
+}
+
+#[test]
+fn replace_changes_nothing_when_the_words_are_not_there_any_more() {
+    let _t = turn();
+    let (a, b) = at(NOTE, "the new supplier");
+    for now in ["We met the old supplier on Monday.", "So, we met the new supplier on Monday.", "We met.", ""] {
+        let mut p = notepad();
+        p.text = now.into();
+        new_desk(vec![p]);
+        assert!(press_replace(&look(), seen("box0", "the new supplier", a, b), a, b, "NEW", None).is_err(), "{now:?}");
+        assert_eq!(text_of(0), now);
+    }
+    // No box is connected at all.
+    new_desk(vec![notepad()]);
+    let shared = look();
+    shared.lock().unwrap().doc = None;
+    assert!(press_replace(&shared, seen("box0", "the new supplier", a, b), a, b, "NEW", None).is_err());
+    assert_eq!(text_of(0), NOTE);
+}
+
+#[test]
+fn an_answer_for_an_ordinary_box_never_goes_over_the_highlight_in_google_docs() {
+    let _t = turn();
+    let n = NOTE.len();
+    // Also when the panel names the Google Docs box itself, which reads as empty.
+    for (made_for, start, end) in [(seen("box1", NOTE, 0, n), 0, n), (seen("box0", NOTE, 0, n), 0, n), (seen("box0", "", 0, 0), 0, 0)] {
+        new_desk(vec![docs_with(STORY, RIVER), notepad()]);
+        let before = person_copied(&[("13", b"a phone number")]);
+        assert!(press_replace(&look(), made_for.clone(), start, end, "NEW", None).is_err(), "{made_for}");
+        later();
+        assert_eq!(text_of(0), STORY, "{made_for}");
+        assert_eq!(desk().keys, [], "{made_for}");
+        assert_eq!(clipboard(), before, "{made_for}");
+    }
+    // And the answer for Google Docs never goes into the ordinary box.
+    new_desk(vec![docs_with(STORY, NOTE_IN_STORY), notepad()]);
+    desk().front = 1;
+    assert!(press_replace(&look(), seen("box0", "", 0, 0), 0, 0, "NEW", Some(NOTE_IN_STORY)).is_err());
+    later();
+    assert_eq!((text_of(0), text_of(1)), (STORY.to_string(), NOTE.to_string()));
+}
+const NOTE_IN_STORY: &str = "Chapter two.";
+
+#[test]
+fn a_tool_runs_only_on_the_box_and_the_words_that_the_panel_saw() {
+    let _t = turn();
+    // The panel names the text for the tools whose answer can be written back with Replace.
+    for (tool, args) in eight().into_iter().take(3) {
+        let with = |doc: &str, text: &str| {
+            let mut a = args.clone();
+            a["made_for"] = seen(doc, text, 0, text.len());
+            a
+        };
+        new_desk(two_apps(NOTE));
+        start(&look(), tool, with("box0", NOTE)).unwrap_or_else(|e| panic!("{tool}: {e}"));
+        assert_eq!(desk().asked, [(tool.to_string(), NOTE.to_string())]);
+
+        for (what, front, made_for) in [("another app with the same words", 1, with("box0", NOTE)), ("other words in the same box", 0, with("box0", "We met."))] {
+            new_desk(two_apps(NOTE));
+            desk().front = front;
+            let said = start(&look(), tool, made_for).expect_err(what);
+            assert!(!said.trim().is_empty());
+            assert_eq!(desk().asked, [], "{tool}, {what}: nothing is sent, and it costs nothing");
+        }
+    }
+    // When words are selected in an ordinary box, the tool checks made_for against the selection.
+    let selected = "the new supplier";
+    let (a, b) = at(NOTE, selected);
+    for (tool, args) in [("paraphrase", json!({"style": "Simple"})), ("humanize", json!({"voice_name": "The Naturalist", "voice_description": "plain"})), ("translate", json!({"target": "Spanish"}))] {
+        new_desk(two_apps(NOTE));
+        let shared = look();
+        {
+            let mut st = shared.lock().unwrap();
+            let d = st.doc.as_mut().unwrap();
+            (d.sel_start, d.sel_end, d.selected_text) = (a, b, selected.into());
+        }
+        let mut ok_args = args.clone();
+        ok_args["made_for"] = seen("box0", selected, a, b);
+        start(&shared, tool, ok_args).unwrap_or_else(|e| panic!("{tool} selection match: {e}"));
+        assert_eq!(desk().asked, [(tool.to_string(), selected.to_string())]);
+
+        new_desk(two_apps(NOTE));
+        let shared = look();
+        {
+            let mut st = shared.lock().unwrap();
+            let d = st.doc.as_mut().unwrap();
+            (d.sel_start, d.sel_end, d.selected_text) = (a, b, "Monday.".into());
+        }
+        let mut bad_args = args.clone();
+        bad_args["made_for"] = seen("box0", selected, a, b);
+        let said = start(&shared, tool, bad_args).expect_err("selection changed");
+        assert!(!said.trim().is_empty());
+        assert_eq!(desk().asked, [], "{tool} selection changed: nothing is sent");
+    }
 }
