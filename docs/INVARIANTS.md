@@ -28,6 +28,13 @@ paragraphs, headings and list items are not refused. `refused(c,h)` ⇒ the pane
 Replace button is disabled before it is pressed. Nothing is pasted when the highlight changed, another
 window is in front, or the document did not take it (Viewing mode).
 
+**GD3. The limit.** `N(c)` = the number of characters of `c`, not counting `\r` (a line break is one
+character) nor the line breaks at the two ends of `c` (Google Docs puts some there itself).
+
+    refused as too long  ⇔  N(c) > 12,000
+
+A highlight that is not refused reaches the tool whole.
+
 **GD6. A double click is one press.** For presses at `t₀` and `t₁` with `t₁ − t₀ < 500 ms`: the
 document and the message are those of one press. GSpot takes the document no earlier than
 `t₀ + 500 ms`.

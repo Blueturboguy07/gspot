@@ -11,10 +11,10 @@ use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 
 fn clip(text: &str, max_chars: usize) -> String {
-    // A Windows line break is two characters (\r\n) and counts as one, as in `commands::read_highlighted`.
-    match text.char_indices().filter(|(_, c)| *c != '\r').nth(max_chars) {
+    // Counted as `commands::read_highlighted` counts.
+    match crate::textmap::past_limit(text, max_chars) {
         None => text.to_string(),
-        Some((end, _)) => format!("{}\n[…]", &text[..end]),
+        Some(end) => format!("{}\n[…]", &text[..end]),
     }
 }
 

@@ -177,9 +177,9 @@ fn read_highlighted(shared: &Shared, name: &str, args: Value) -> Result<Value, S
         return Err(NO_TEXT.into());
     }
     // The tools cut longer text, and Replace would then delete the rest of the highlight.
-    // A Windows line break is two characters (\r\n) and counts as one, as in `features::clip`.
-    if text.chars().filter(|c| *c != '\r').count() > 12_000 {
-        return Err("The highlighted text is too long. Highlight 12,000 characters (about 2,000 words) or fewer.".into());
+    // Counted as `features::clip` counts.
+    if crate::textmap::past_limit(&text, 12_000).is_some() {
+        return Err("The highlighted text is too long. Highlight 12,000 characters (about 2,000 words, a line break being one character) or fewer.".into());
     }
     let mut args = if args.is_object() { args } else { json!({}) };
     args["text"] = json!(text);
