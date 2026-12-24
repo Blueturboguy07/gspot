@@ -54,8 +54,8 @@ look, so it has no warning.
 ## Every app
 
 **T3. Cut and rejoin** (`features::chunk_paragraphs`). For every text `t` cut into `(pᵢ, sᵢ)`:
-`p₁ s₁ … pₙ sₙ = t`, and a `pᵢ` cut at a sentence ends with no space (the space is in `sᵢ`, which
-a rewrite does not touch).
+`p₁ s₁ … pₙ sₙ = t`, and no `pᵢ` starts or ends with white space (it is all in the `sᵢ`, which a
+rewrite does not touch). A `t` that starts with white space has `p₁ = ∅`.
 
 **A4. The clipboard is the person's** (Windows, `uia.rs`). For every Replace that pastes, in Google
 Docs or any other box: the clipboard after = the clipboard before (text, formats, pictures, files).

@@ -68,10 +68,7 @@ pub fn chunk_paragraphs(text: &str, max: usize) -> Vec<(String, String)> {
         for (i, sent) in sents.iter().enumerate() {
             let end = if i + 1 < sents.len() { sents[i + 1].start } else { chars.len() };
             if end - acc_start > max && sent.start > acc_start {
-                // The space at the cut belongs to the separator: a rewrite of the piece comes back trimmed.
-                let piece: String = chars[acc_start..sent.start].iter().collect();
-                let words = piece.trim_end();
-                pieces.push((words.to_string(), piece[words.len()..].to_string()));
+                pieces.push((chars[acc_start..sent.start].iter().collect(), String::new()));
                 acc_start = sent.start;
             }
             from = end;
@@ -79,19 +76,26 @@ pub fn chunk_paragraphs(text: &str, max: usize) -> Vec<(String, String)> {
         let _ = from;
         pieces.push((chars[acc_start..].iter().collect(), s));
     }
-    // Group small paragraphs together up to `max`.
-    let mut out: Vec<(String, String)> = Vec::new();
+    // Group small paragraphs together up to `max`. A rewrite comes back trimmed, so the white space
+    // at the edges of a piece goes between the pieces.
+    let mut out: Vec<(String, String)> = vec![Default::default()]; // what stands before the first words
     for (p, s) in pieces {
-        if let Some(last) = out.last_mut() {
-            if last.0.chars().count() + last.1.chars().count() + p.chars().count() <= max {
-                last.0.push_str(&last.1);
-                last.0.push_str(&p);
-                last.1 = s;
-                continue;
-            }
+        let words = p.trim();
+        let (before, after) = p.split_at(p.len() - p.trim_start().len());
+        let after = format!("{}{s}", &after[words.len()..]);
+        let Some(last) = out.last_mut() else { continue };
+        last.1.push_str(before);
+        if words.is_empty() {
+            last.1.push_str(&after);
+        } else if !last.0.is_empty() && last.0.chars().count() + last.1.chars().count() + words.chars().count() <= max {
+            last.0.push_str(&last.1);
+            last.0.push_str(words);
+            last.1 = after;
+        } else {
+            out.push((words.to_string(), after));
         }
-        out.push((p, s));
     }
+    out.retain(|(p, s)| !p.is_empty() || !s.is_empty());
     out
 }
 
@@ -151,7 +155,7 @@ pub async fn paraphrase(cfg: &LlmConfig, text: &str, style: &str) -> Result<Valu
     let mut rewritten = String::new();
     let mut summary = String::new();
     let mut retries = 0usize;
-    for (i, (chunk, sep)) in chunks.iter().enumerate() {
+    for (chunk, sep) in &chunks {
         if chunk.trim().is_empty() {
             rewritten.push_str(chunk);
             rewritten.push_str(sep);
@@ -162,13 +166,13 @@ pub async fn paraphrase(cfg: &LlmConfig, text: &str, style: &str) -> Result<Valu
         if retried {
             retries += 1;
         }
-        if i == 0 {
+        if summary.is_empty() {
             summary = v["summary"].as_str().unwrap_or("").to_string();
         }
         rewritten.push_str(&out);
         rewritten.push_str(sep);
     }
-    let rewritten = rewritten.trim_end().to_string();
+    let rewritten = rewritten.trim().to_string();
     Ok(json!({
         "rewritten": rewritten,
         "summary": summary,
@@ -207,7 +211,7 @@ pub async fn humanize(cfg: &LlmConfig, text: &str, voice_name: &str, voice_descr
         rewritten.push_str(sep);
     }
     changes.truncate(4);
-    let rewritten = rewritten.trim_end().to_string();
+    let rewritten = rewritten.trim().to_string();
     Ok(json!({
         "rewritten": rewritten,
         "changes": changes,
