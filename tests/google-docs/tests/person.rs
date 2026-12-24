@@ -5,7 +5,7 @@ use gspot_google_docs_tests::{
     commands::{answer_for, replace_range, replace_range_inner, run_feature_inner, set_settings, AppHandle, Settings, HostDoc, HostState, MadeFor, Shared, State},
     raw::TEXT,
     uia::{Element, Watcher},
-    world::{desk, new_desk, Kind, Page},
+    world::{desk, new_desk, Block, Kind, Page},
 };
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -1335,5 +1335,236 @@ fn replace_works_with_a_cleared_clipboard_and_leaves_it_empty() {
             assert_eq!(text_of(0), STORY.replace(RIVER, "The water rose."));
             assert!(clipboard().iter().all(|(n, _)| n == "DataObject" || n == "Ole Private Data"), "{tool} {left:?}: {:?}", clipboard());
         }
+    }
+}
+
+// --- Spaces at the ends of a model's lines (GD1), and headings (GD9) --------------------------
+
+/// The person highlights `highlight` of `text`, whose paragraphs are `blocks`.
+fn marked(text: &str, blocks: &[Block], highlight: &str) -> Page {
+    let mut p = docs_with(text, highlight);
+    p.blocks = blocks.to_vec();
+    p
+}
+
+/// GD1: (what, document, highlight, the model's answer, what stands in the highlight's place).
+fn line_end_cases() -> Vec<(&'static str, &'static str, &'static str, &'static str, &'static str)> {
+    const THREE: &str = "Top.\nred one\nred two\nred three\nEnd.\n";
+    const ADDRESS: &str = "To:\nAnn Lee\u{b}12 Mill Road\u{b}Old Town\nThanks.\n";
+    const GAP: &str = "Top.\nred one\n\nred two\nEnd.\n";
+    const ENDS: &str = "Top.\nred one  \nred two \nEnd.\n";
+    let three = "red one\nred two\nred three";
+    let address = "Ann Lee\u{b}12 Mill Road\u{b}Old Town";
+    vec![
+        ("paragraphs, as many", THREE, three, "Uno. \nDos.  \r\nTres.\t ", "Uno.\nDos.\nTres."),
+        ("paragraphs, fewer", THREE, three, "Uno dos. \r\nTres. \t\nFin. ", "Uno dos.\nTres.\nFin."),
+        ("paragraphs, two", THREE, three, "Uno dos. \nTres. ", "Uno dos.\nTres."),
+        ("paragraphs, more", THREE, three, "A. \nB.\t\nC. \r\nD. ", "A.\nB.\nC.\nD."),
+        ("a blank line of spaces from the model, as many", THREE, three, "Uno. \n   \nDos. \n\t\nTres. ", "Uno.\nDos.\nTres."),
+        ("a blank line of spaces from the model, fewer", THREE, three, "Uno. \n   \nDos. ", "Uno.\nDos."),
+        ("the answer's own indent stays, as many", THREE, three, "Uno \n    Dos \n\tTres ", "Uno\n    Dos\n\tTres"),
+        ("the answer's own indent stays, fewer", THREE, three, "Uno \n  Dos ", "Uno\n  Dos"),
+        ("only the indent of a line changes, and its end", THREE, three, "red one \n  red two \nred three ", "red one\n  red two\nred three"),
+        ("tabs inside a line stay", THREE, three, "a\tb \nc\t\td\t\ne\tf", "a\tb\nc\t\td\ne\tf"),
+        ("an address, as many", ADDRESS, address, "Bo Ray \n3 Hill Way\t\nNew Town ", "Bo Ray\u{b}3 Hill Way\u{b}New Town"),
+        ("an address, fewer", ADDRESS, address, "Bo Ray, 3 Hill Way \r\nNew Town ", "Bo Ray, 3 Hill Way\u{b}New Town"),
+        ("an address, more", ADDRESS, address, "Bo \nRay \n3 Hill Way \nNew Town ", "Bo\u{b}Ray\u{b}3 Hill Way\u{b}New Town"),
+        ("the person's empty line, a line more", GAP, "red one\n\nred two", "Uno. \n \t \nDos. \nTres. ", "Uno.\n\nDos.\nTres."),
+        ("the person's own spaces at the ends, new words", ENDS, "red one  \nred two ", "Uno \nDos  ", "Uno\nDos "),
+        ("the person's own spaces at the ends, one line more", ENDS, "red one  \nred two ", "Uno \nDos  \nTres\t", "Uno\nDos\nTres "),
+        ("one line that ends in the person's space", ENDS, "red two ", "Dos.  \t", "Dos. "),
+    ]
+}
+
+#[test]
+fn the_spaces_a_model_leaves_at_its_line_ends_do_not_reach_the_document() {
+    let _t = turn();
+    let mut wrong = vec![];
+    for listed in [false, true] {
+        for (what, text, highlight, model, new) in line_end_cases() {
+            let blocks = vec![if listed { Block::Item(1) } else { Block::Para }; text.matches('\n').count()];
+            for tool in REWRITERS {
+                new_desk(vec![marked(text, &blocks, highlight)]);
+                let before = person_copied(&[("13", b"a phone number")]);
+                let (shown, _, said) = ask_and_replace(tool, model);
+                let expected = text.replacen(highlight, new, 1);
+                let expected_shown = new.replace('\u{b}', "\n").trim().to_string();
+                if said != Ok(()) || text_of(0) != expected || shown != expected_shown || clipboard() != before {
+                    wrong.push(format!("{what}, {tool}, list {listed}: model {model:?}\n  panel    {shown:?} not {expected_shown:?}\n  said {said:?}\n  became   {:?}\n  expected {expected:?}", text_of(0)));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} failures:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// GD1: the lines lose their spaces and tabs, and nothing else: a no-break space is neither.
+#[test]
+fn a_no_break_space_of_the_answer_stays_also_at_the_end_of_a_line() {
+    let _t = turn();
+    let text = "Top.\nred one\nred two\nred three\nEnd.\n";
+    new_desk(vec![docs_with(text, "red one\nred two\nred three")]);
+    let (_, _, said) = ask_and_replace("paraphrase", "5\u{a0}km\u{a0} \nPrix\u{a0}: 3\u{a0}\u{a0}\u{20ac} \nSee\u{a0}\nyou. ");
+    assert_eq!(said, Ok(()));
+    assert_eq!(text_of(0), "Top.\n5\u{a0}km\u{a0}\nPrix\u{a0}: 3\u{a0}\u{a0}\u{20ac}\nSee\u{a0}\nyou.\nEnd.\n");
+}
+
+/// GD1: an answer that differs from the highlight only by spaces and tabs at line ends is the same text.
+#[test]
+fn an_answer_that_only_differs_by_spaces_at_line_ends_is_the_same_text() {
+    let _t = turn();
+    let mut wrong = vec![];
+    for (what, text, highlight, model) in [
+        ("paragraphs", "Top.\nred one\nred two\nEnd.\n", "red one\nred two", "red one \nred two\t"),
+        ("paragraphs with CR LF and a line of spaces", "Top.\nred one\nred two\nEnd.\n", "red one\nred two", "red one \r\n  \r\nred two "),
+        ("an address", "Ann Lee\u{b}12 Mill Road\u{b}Old Town\nBye.\n", "Ann Lee\u{b}12 Mill Road\u{b}Old Town", "Ann Lee \n12 Mill Road  \nOld Town "),
+        ("the highlight's lines end in spaces, the model's do not", "Top.\nred one  \nred two \nEnd.\n", "red one  \nred two ", "red one\nred two"),
+        ("both end in spaces, not in the same number", "Top.\nred one  \nred two \nEnd.\n", "red one  \nred two ", "red one \nred two   "),
+        ("Shift+Enter lines that end in spaces", "red one \u{b}red two\nEnd.\n", "red one \u{b}red two", "red one\nred two "),
+        ("an empty line of the person's", "red one\n\nred two\nEnd.\n", "red one\n\nred two", "red one \n\t\nred two "),
+        ("a no-break space inside the line", "Top.\n5\u{a0}km\nred two\n", "5\u{a0}km\nred two", "5\u{a0}km \nred two "),
+    ] {
+        for listed in [false, true] {
+            for tool in REWRITERS {
+                let blocks = vec![if listed { Block::Item(1) } else { Block::Para }; text.matches('\n').count()];
+                for through_the_panel in [true, false] {
+                    new_desk(vec![marked(text, &blocks, highlight)]);
+                    let before = person_copied(&[("13", b"a phone number")]);
+                    let (shown, said) = if through_the_panel {
+                        let (shown, _, said) = ask_and_replace(tool, model);
+                        (Some(shown), said)
+                    } else {
+                        let shared = look();
+                        let out = start(&shared, "paraphrase", json!({})).unwrap();
+                        let said = replace(&shared, model, out["original"].as_str().unwrap());
+                        later();
+                        (None, said)
+                    };
+                    let own = highlight.replace('\u{b}', "\n");
+                    let same = said.as_ref().is_err_and(|e| e.contains("same") && e.contains("nothing to replace"));
+                    if !same || text_of(0) != text || pastes() != 0 || clipboard() != before || shown.as_ref().is_some_and(|s| s != own.trim()) {
+                        wrong.push(format!("{what}, {tool}, list {listed}: model {model:?}: panel {shown:?}, said {said:?}, document {:?}", text_of(0)));
+                    }
+                }
+            }
+        }
+    }
+    // A link in the highlight stays where it is, because nothing is pasted.
+    let text = "See the map\nand go.\n";
+    let linked = format!("<p dir=\"ltr\"><a href=\"https://example.com\">{}</a></p><p dir=\"ltr\">{}</p>", span(PLAIN, "See the map"), span(PLAIN, "and go."));
+    new_desk(vec![formatted(text, "See the map\nand go.", &linked)]);
+    let (_, _, said) = ask_and_replace("humanize", "See the map \nand go.\t");
+    if !said.as_ref().is_err_and(|e| e.contains("nothing to replace")) || pastes() != 0 {
+        wrong.push(format!("a link: {said:?}, {} pastes", pastes()));
+    }
+    assert!(wrong.is_empty(), "{} failures:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// The warning for this highlight, the same from each tool with a Replace button.
+fn warning(text: &str, blocks: &[Block], highlight: &str, markup: Option<&str>) -> String {
+    let notes: Vec<String> = eight().into_iter().take(3).map(|(tool, args)| {
+        let mut p = marked(text, blocks, highlight);
+        p.html = markup.map(gspot_google_docs_tests::world::docs_clipboard_html);
+        new_desk(vec![p]);
+        let out = start(&look(), tool, args).unwrap();
+        assert_eq!(out["replace_blocked"], json!(false), "{highlight:?}");
+        out["replace_note"].as_str().unwrap_or_default().to_string()
+    }).collect();
+    assert!(notes.iter().all(|n| n == &notes[0]), "{notes:?}");
+    notes[0].clone()
+}
+/// (says that the text above becomes a heading, says that a heading becomes normal text)
+fn heading_sentences(note: &str) -> (bool, bool) {
+    (note.contains("above") && note.contains("heading"), note.contains("normal text"))
+}
+
+/// The case measured in a real document: an ordinary paragraph, an empty line and the heading below.
+#[test]
+fn a_paragraph_highlighted_through_the_heading_below_it_is_announced_as_becoming_a_heading() {
+    let _t = turn();
+    use Block::*;
+    let text = "Intro words.\n\nSpring\nThe river.\n";
+    let blocks = [Para, Para, Heading(2), Para];
+    for highlight in ["Intro words.\n\nSpring", "Intro words.\n\nSpring\n", "words.\n\nSpr"] {
+        let note = warning(text, &blocks, highlight, None);
+        assert_eq!(heading_sentences(&note), (true, false), "{highlight:?}: {note:?}");
+    }
+    for tool in REWRITERS {
+        new_desk(vec![marked(text, &blocks, "Intro words.\n\nSpring")]);
+        let (_, note, said) = ask_and_replace(tool, "First words.\n\nAutumn");
+        assert_eq!(said, Ok(()), "{tool}: the warning does not stop Replace");
+        assert!(heading_sentences(note.as_str().unwrap_or_default()).0, "{tool}: {note}");
+        assert_eq!(text_of(0), "First words.\n\nAutumn\nThe river.\n", "{tool}");
+        // What the warning speaks of is what Google Docs does.
+        let d = desk();
+        assert_eq!([0, 1, 2, 3].map(|k| d.pages[0].block(k)), [Heading(2), Heading(2), Heading(2), Para], "{tool}");
+    }
+}
+
+#[test]
+fn a_heading_alone_gets_no_warning() {
+    let _t = turn();
+    use Block::*;
+    let text = "Intro words.\n\nSpring\n\n   \nThe river.\n";
+    let blocks = [Para, Para, Heading(1), Para, Para, Para];
+    for highlight in ["Spring", "Spr", "Spring\n", "Spring\n\n", "Spring\n\n   \n", "\nSpring", "\n\nSpring\n"] {
+        assert_eq!(warning(text, &blocks, highlight, None), "", "{highlight:?}");
+    }
+    // Several headings of one level look the same, and stay as they are.
+    let text = "Spring\n\nSummer\nAutumn\nThe end.\n";
+    let blocks = [Heading(2), Para, Heading(2), Heading(2), Para];
+    for highlight in ["Spring\n\nSummer", "Summer\nAutumn\n", "Spring\n\nSummer\nAutumn"] {
+        assert_eq!(warning(text, &blocks, highlight, None), "", "{highlight:?}");
+    }
+}
+
+#[test]
+fn the_heading_warnings_go_with_what_stands_last() {
+    let _t = turn();
+    use Block::*;
+    let text = "One\nTwo\nThree\n";
+    for (blocks, highlight, above, normal) in [
+        // Headings of different levels: something is lost, but no text above turns into a heading.
+        ([Heading(1), Heading(2), Para], "One\nTwo", false, false),
+        ([Heading(3), Heading(1), Heading(2)], "One\nTwo\nThree", false, false),
+        // A list item above a heading becomes a heading too.
+        ([Item(1), Heading(2), Para], "One\nTwo", true, false),
+        ([Item(2), Item(1), Heading(4)], "One\nTwo\nThree", true, false),
+        ([Heading(2), Item(1), Para], "One\nTwo", false, false),
+        ([Item(1), Para, Para], "One\nTwo", false, false),
+        // Several headings.
+        ([Heading(1), Para, Heading(2)], "One\nTwo\nThree", true, false),
+        ([Para, Heading(2), Heading(2)], "One\nTwo\nThree", true, false),
+        ([Heading(2), Heading(2), Para], "One\nTwo\nThree", false, true),
+        ([Para, Heading(2), Para], "One\nTwo\nThree", false, true),
+    ] {
+        let note = warning(text, &blocks, highlight, None);
+        assert!(!note.is_empty(), "{blocks:?}: no warning");
+        assert_eq!(heading_sentences(&note), (above, normal), "{blocks:?} {highlight:?}: {note:?}");
+    }
+}
+
+#[test]
+fn a_link_in_or_above_a_heading_gets_the_right_warning() {
+    let _t = turn();
+    let text = "One\nTwo\n";
+    let a = |words: &str| format!("<a href=\"https://example.com\">{}</a>", span(PLAIN, words));
+    let h = |inside: String| format!("<h2 dir=\"ltr\">{inside}</h2>");
+    let p = |inside: String| format!("<p dir=\"ltr\">{inside}</p>");
+    for (markup, above, normal) in [
+        // A heading that is a link: the link is lost, and nothing else turns into anything.
+        (h(a("One")) + "<br />", false, false),
+        (h(a("One")) + &h(a("Two")), false, false),
+        (p(a("One")) + &h(span(PLAIN, "Two")), true, false),
+        (p(span(PLAIN, "One")) + &h(a("Two")), true, false),
+        (h(a("One")) + &p(span(PLAIN, "Two")), false, true),
+        // Lines that hold only spaces or tabs are no text of their own.
+        (p(span(PLAIN, "One")) + &h(span(PLAIN, "Two")) + &p(span(PLAIN, "  \t")), true, false),
+        (h(span(PLAIN, "One")) + &p(span(PLAIN, "Two")) + &h(span(PLAIN, "   ")), false, true),
+        (p(span(PLAIN, "   ")) + &h(a("Two")), false, false),
+    ] {
+        let note = warning(text, &[], "One\nTwo", Some(&markup));
+        assert!(!note.is_empty(), "{markup}: no warning");
+        assert_eq!(heading_sentences(&note), (above, normal), "{markup}: {note:?}");
     }
 }
