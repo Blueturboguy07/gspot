@@ -208,9 +208,20 @@ fn exact(sel: &str, a: &str) -> String {
                 a = a.replace("\n\n", "\n");
             }
         }
+        // a': where all breaks between the highlight's lines are Shift+Enter, those of the answer are too.
+        if lines.len() >= 2 && !breaks[1..lines.len()].iter().any(|b| b.contains('\n')) {
+            a = a.replace('\n', "\u{b}");
+        }
         a
     };
     format!("{}{indent}{body}{trail}{}", breaks[0], breaks[breaks.len() - 1])
+}
+
+/// GD1: (m1 ... mm) = (l1 ... ln), the answer's lines are the highlight's, so nothing is pasted. The
+/// spaces in front of the first line and behind the last are kept either way (m1, mn).
+fn same_lines(sel: &str, a: &str) -> bool {
+    let lines = |s: &str| s.replace('\r', "").replace('\u{b}', "\n").trim().split('\n').filter(|l| !l.trim().is_empty()).map(String::from).collect::<Vec<_>>();
+    lines(sel) == lines(a)
 }
 
 /// GD1a: the HTML on the clipboard holds spans with no style but `pre-wrap`, and `<br>`, and nothing else.
@@ -243,7 +254,7 @@ fn rewrites() -> (Wrong, Wrong, Wrong) {
         let n = parts(sel).0.len();
         let m = if r.chance(6) { n } else { 1 + r.n(4) };
         let a = answer(&mut r, m);
-        if a.replace('\r', "").trim() == sel.replace('\u{b}', "\n").trim() {
+        if same_lines(sel, &a) {
             continue;
         }
         done += 1;
@@ -930,7 +941,7 @@ fn gd1_spaces_on_blank_lines_inside_and_around_the_highlight_stay_after_replace(
         let n = parts(sel).0.len();
         let m = if r.chance(5) { n } else { 1 + r.n(4) };
         let answer = answer(&mut r, m);
-        if answer.replace('\r', "").trim() == sel.replace('\u{b}', "\n").trim() {
+        if same_lines(sel, &answer) {
             continue;
         }
         done += 1;
@@ -1020,4 +1031,408 @@ fn gd3_a_highlight_is_too_long_exactly_from_12_001_characters_not_counting_the_b
     }
     assert!(seen.iter().flatten().all(|k| *k > 15) && ends.iter().all(|k| *k > 40), "{seen:?} {ends:?}");
     wrong.end(270);
+}
+
+/// Paragraphs of several Shift+Enter lines, some of them empty, as an address or a poem is written.
+fn verses(r: &mut Rng) -> (String, Vec<Block>) {
+    let (mut paragraphs, mut blocks) = (vec![], vec![]);
+    for _ in 0..1 + r.n(3) {
+        let mut lines = vec![format!("{}{}", r.one(&["", "", "  ", "\t"]), words(r))];
+        for _ in 0..r.n(4) {
+            if r.chance(1) {
+                lines.push(String::new());
+            }
+            lines.push(format!("{}{}", words(r), r.one(&["", "", " "])));
+        }
+        paragraphs.push(lines.join("\u{b}"));
+        blocks.push(r.one(&[Block::Para, Block::Para, Block::Heading(2), Block::Item(1), Block::Cell]));
+    }
+    // A cell stands alone between two paragraphs here: a highlight of more than it is refused.
+    for b in blocks.iter_mut().skip(1) {
+        if *b == Block::Cell {
+            *b = Block::Para;
+        }
+    }
+    if blocks[0] == Block::Cell {
+        paragraphs.truncate(1);
+        blocks.truncate(1);
+    }
+    (paragraphs.join("\n") + "\n", blocks)
+}
+
+#[test]
+fn gd1_shift_enter_lines_stay_shift_enter_when_the_answer_has_another_number_of_lines() {
+    let _t = turn();
+    let mut r = seeded(15);
+    let mut wrong = Wrong::default();
+    let mut done = 0;
+    // [only Shift+Enter between the highlight's lines, a paragraph break among them, one line]
+    let mut seen = [0; 3];
+    let mut cells = 0;
+    while done < 500 {
+        let (text, blocks) = verses(&mut r);
+        let Some((i, mut j)) = highlight(&mut r, &text) else { continue };
+        // In a cell the highlight stays inside the cell.
+        if blocks[0] == Block::Cell {
+            j = j.min(text.len() - 1);
+        }
+        let sel = &text[i..j];
+        let (lines, breaks) = parts(sel);
+        let n = lines.len();
+        let m = 1 + r.n(5);
+        let a = answer(&mut r, m);
+        if m == n || same_lines(sel, &a) {
+            continue;
+        }
+        done += 1;
+        let only_shift = n >= 2 && !breaks[1..n].iter().any(|b| b.contains('\n'));
+        seen[if n == 1 { 2 } else { (!only_shift) as usize }] += 1;
+        cells += (only_shift && blocks[0] == Block::Cell) as usize;
+        new_desk(vec![docs(&text, &blocks, (i, j))]);
+        let shared = look();
+        let out = start(&shared, "paraphrase", json!({})).unwrap();
+        let said = replace(&shared, &a, out["original"].as_str().unwrap());
+        later();
+        let expected = format!("{}{}{}", &text[..i], exact(sel, &a), &text[j..]);
+        let got = text_of(0);
+        let size = sel.len() + a.len();
+        let what = || format!("document {text:?} {blocks:?}\n highlight {sel:?} at {i}\n answer {a:?}\n said {said:?}\n became   {got:?}\n expected {expected:?}");
+        wrong.check(said.is_ok() && got == expected, size, what);
+        // However many lines come back, a block of Shift+Enter lines stays in its paragraph.
+        if only_shift {
+            wrong.check(got.matches('\n').count() == text.matches('\n').count(), size, || format!("new paragraphs: {}", what()));
+        }
+    }
+    assert!(seen.iter().all(|k| *k > 50) && cells > 10, "the generator must reach each case: {seen:?} {cells}");
+    wrong.end(done);
+}
+
+/// The page that a browser hands to a site from the clipboard's "HTML Format", and the text in it that
+/// stands outside every span.
+fn between_the_tags(html: &str) -> Option<(&str, String)> {
+    let page = &html[html.find("<html>")?..];
+    let mut outside = String::new();
+    let mut in_span = false;
+    for piece in page.split('<').skip(1) {
+        let (tag, after) = piece.split_once('>')?;
+        in_span = tag.starts_with("span") || in_span && tag != "/span";
+        if !in_span {
+            outside.push_str(after);
+        }
+    }
+    Some((page, outside))
+}
+
+#[test]
+fn gd1a_no_line_end_or_space_between_the_tags_of_the_pasted_page() {
+    let _t = turn();
+    let mut r = seeded(16);
+    let mut wrong = Wrong::default();
+    let mut done = 0;
+    let mut pasted_html = 0;
+    while done < 400 {
+        let (text, blocks) = if r.chance(5) { spaced_document(&mut r) } else { document(&mut r) };
+        let Some((i, j)) = highlight(&mut r, &text) else { continue };
+        let sel = &text[i..j];
+        let m = 1 + r.n(5);
+        let a = answer(&mut r, m);
+        if same_lines(sel, &a) {
+            continue;
+        }
+        done += 1;
+        new_desk(vec![docs(&text, &blocks, (i, j))]);
+        let shared = look();
+        let out = start(&shared, "humanize", json!({})).unwrap();
+        let said = replace(&shared, &a, out["original"].as_str().unwrap());
+        later();
+        if said.is_err() {
+            continue;
+        }
+        for paste in desk().pasted.clone() {
+            let Some((_, bytes)) = paste.iter().find(|(f, _)| f == "HTML Format") else { continue };
+            pasted_html += 1;
+            let html = String::from_utf8_lossy(bytes).into_owned();
+            let ok = between_the_tags(&html).is_some_and(|(page, outside)| outside.is_empty() && !page.contains(['\n', '\r']) && page.ends_with("</html>")) && offsets_right(&html);
+            wrong.check(ok, html.len(), || format!("highlight {sel:?}, answer {a:?}: {html:?}"));
+        }
+    }
+    assert!(pasted_html > 100, "{pasted_html}");
+    wrong.end(done);
+}
+
+/// What the panel shows for the answer `a` to the highlight `sel`: GD1.
+fn shown_for(sel: &str, a: &str) -> String {
+    let s = if same_lines(sel, a) { sel.to_string() } else { exact(sel, a) };
+    s.replace('\u{b}', "\n").trim().to_string()
+}
+
+#[test]
+fn gd1_the_panel_shows_what_the_document_gets_and_no_empty_line_that_it_will_not_have() {
+    let _t = turn();
+    let mut r = seeded(17);
+    let mut wrong = Wrong::default();
+    let mut done = 0;
+    // [other words, the same lines, the same lines with empty lines added, only Shift+Enter and another number]
+    let mut seen = [0; 4];
+    while done < 600 {
+        let (text, blocks) = match r.n(3) {
+            0 => document(&mut r),
+            1 => spaced_document(&mut r),
+            _ => verses(&mut r),
+        };
+        let Some((i, mut j)) = highlight(&mut r, &text) else { continue };
+        if blocks[0] == Block::Cell {
+            j = j.min(text.len() - 1);
+        }
+        let sel = &text[i..j];
+        // As in the test of blank lines: a few spaces of a line with words are not a blank line.
+        let part_of_a_line = lines_at(&text).iter().any(|(at, l)| {
+            let (from, to) = (i.max(*at), j.min(at + l.len()));
+            from < to && text[from..to].trim().is_empty() && !l.trim().is_empty()
+        });
+        if sel.trim().is_empty() || part_of_a_line || (sel.starts_with('\n') && matches!(blocks[text[..i].matches('\n').count()], Block::Item(_))) {
+            continue;
+        }
+        let (lines, breaks) = parts(sel);
+        let own: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let kind = r.n(4);
+        let a = match kind {
+            // The highlight's own lines, as a model gives back a text that it did not change.
+            0 => own.join("\n"),
+            1 => own.join(r.one(&["\n\n", "\n\n\n", "\r\n\r\n"])),
+            _ => {
+                let m = if r.chance(4) { lines.len() } else { 1 + r.n(4) };
+                answer(&mut r, m)
+            }
+        };
+        done += 1;
+        let same = same_lines(sel, &a);
+        let only_shift = lines.len() >= 2 && !breaks[1..lines.len()].iter().any(|b| b.contains('\n'));
+        seen[match (same, kind) { (true, 1) => 2, (true, _) => 1, _ if only_shift => 3, _ => 0 }] += 1;
+        let tool = r.one(&["paraphrase", "humanize", "translate"]);
+        new_desk(vec![docs(&text, &blocks, (i, j))]);
+        desk().model_says = Some(a.clone());
+        let shared = look();
+        let out = start(&shared, tool, json!({})).unwrap();
+        let shown = out[if tool == "translate" { "translation" } else { "rewritten" }].as_str().unwrap_or_default().to_string();
+        // The panel hands back to Replace exactly what it shows.
+        let said = replace(&shared, &shown, out["original"].as_str().unwrap());
+        later();
+        let got = text_of(0);
+        let size = sel.len() + a.len();
+        let expected_shown = shown_for(sel, &a);
+        let expected = if same { text.clone() } else { format!("{}{}{}", &text[..i], exact(sel, &a), &text[j..]) };
+        let what = || format!("{tool}: document {text:?} {blocks:?}\n highlight {sel:?} at {i}\n model {a:?}\n panel    {shown:?}\n expected {expected_shown:?}\n said {said:?}\n became   {got:?}\n expected {expected:?}");
+        wrong.check(shown == expected_shown, size, what);
+        wrong.check(got == expected && said.is_ok() != same, size, what);
+        if same {
+            wrong.check(said.as_ref().is_err_and(|e| e.contains("same") || e.contains("nothing to replace")) && pastes() == 0, size, what);
+        } else {
+            // What the person reads is what stands where the highlight was.
+            let region = got.get(i..got.len().saturating_sub(text.len() - j)).unwrap_or_default();
+            wrong.check(region.replace('\u{b}', "\n").trim() == shown, size, what);
+        }
+    }
+    assert!(seen.iter().all(|k| *k > 30), "the generator must reach each case: {seen:?}");
+    wrong.end(done);
+}
+
+/// Words of a Docs copy in a paragraph, a heading or a list item. The text is what the warning is
+/// about when it says that a heading becomes normal text.
+#[test]
+fn gd9_a_heading_with_a_plain_paragraph_last_is_said_to_become_normal_text() {
+    let _t = turn();
+    let mut r = seeded(18);
+    let mut wrong = Wrong::default();
+    let text = "One two three four.\n";
+    // [heading and plain paragraph last, heading and something else last, no heading]
+    let mut seen = [0; 3];
+    for _ in 0..600 {
+        let mut html = String::new();
+        let mut runs: Vec<(&str, &str)> = vec![];
+        let mut tagged = false;
+        for _ in 0..1 + r.n(4) {
+            let block = r.one(&["p", "p", "p", "h1", "h2", "h3", "h6", "li", "lih"]);
+            if r.chance(1) {
+                html += "<br />";
+                continue;
+            }
+            let look = r.one(&["", "", "", "color:#ff0000;"]);
+            let mut words = span(&format!("font-weight:400;{look}"), r.one(&["one", "two", "R&amp;D"]));
+            if r.chance(1) {
+                words = format!("<a href=\"https://example.com\">{words}</a>");
+                tagged = true;
+            }
+            runs.push((block, look));
+            html += &match block {
+                "li" => format!("<ul><li dir=\"ltr\" aria-level=\"1\"><p dir=\"ltr\">{words}</p></li></ul>"),
+                "lih" => format!("<ul><li dir=\"ltr\" aria-level=\"1\"><h2 dir=\"ltr\">{words}</h2></li></ul>"),
+                tag => format!("<{tag} dir=\"ltr\">{words}</{tag}>"),
+            };
+        }
+        if runs.is_empty() {
+            continue;
+        }
+        let heading = runs.iter().any(|(b, _)| b.starts_with('h') || *b == "lih");
+        let plain_last = runs.last().unwrap().0 == "p";
+        let expected = tagged || runs.iter().any(|x| *x != runs[0]);
+        let mut p = docs(text, &[], (0, text.len() - 1));
+        p.html = Some(docs_clipboard_html(&html));
+        new_desk(vec![p]);
+        let shared = look();
+        let out = start(&shared, "paraphrase", json!({})).unwrap();
+        let note = out["replace_note"].as_str().unwrap_or_default().to_string();
+        let says = note.contains("heading") && note.contains("normal text");
+        seen[if !heading { 2 } else { (!plain_last) as usize }] += 1;
+        let what = || format!("{html:?}: note {note:?}");
+        wrong.check(!note.is_empty() == expected && out["replace_blocked"] == json!(false), html.len(), what);
+        wrong.check(says == (heading && plain_last), html.len(), what);
+        // A warning never stops Replace.
+        let said = replace(&shared, "New words.", out["original"].as_str().unwrap());
+        later();
+        wrong.check(said.is_ok(), html.len(), what);
+    }
+    assert!(seen.iter().all(|k| *k > 50), "{seen:?}");
+    wrong.end(600);
+}
+
+/// A paragraph's style as Docs writes it, with the space above and below that it asks for.
+fn spaced_style(r: &mut Rng, align: &str) -> String {
+    let mut parts = vec!["line-height:1.38;".to_string(), align.to_string()];
+    for name in ["margin-top", "margin-bottom"] {
+        if r.chance(7) {
+            let gap = r.one(&["", " "]);
+            let value = r.one(&["0pt", "6pt", "12pt", "16pt"]);
+            let at = r.n(parts.len() + 1);
+            parts.insert(at, format!("{name}:{gap}{value};"));
+        }
+    }
+    parts.concat()
+}
+
+#[test]
+fn gd9_the_space_above_and_below_a_list_item_is_no_difference() {
+    let _t = turn();
+    let mut r = seeded(19);
+    let mut wrong = Wrong::default();
+    let text = "one\ntwo\n";
+    let (mut quiet, mut warned) = (0, 0);
+    for _ in 0..500 {
+        let differ = r.n(2) == 0;
+        let n = 2 + r.n(3);
+        let odd = r.n(n);
+        // What may make two items differ: bold words, the level, or where the text stands.
+        let how = r.n(3);
+        let mut html = String::from("<ul style=\"margin-top:0;margin-bottom:0;\">");
+        for k in 0..n {
+            let this = differ && k == odd;
+            let align = if this && how == 2 { "text-align:right;" } else { "" };
+            let level = if this && how == 1 { 2 } else { 1 };
+            let weight = if this && how == 0 { "font-weight:700;" } else { "" };
+            html += &format!("<li dir=\"ltr\" style=\"list-style-type:disc;\" aria-level=\"{level}\"><p dir=\"ltr\" style=\"{}\" role=\"presentation\">{}</p></li>", spaced_style(&mut r, align), span(&format!("{SPAN}{weight}"), r.one(&["one", "two"])));
+        }
+        html += "</ul>";
+        let mut p = docs(text, &[Block::Item(1), Block::Item(1)], (0, text.len() - 1));
+        p.html = Some(docs_clipboard_html(&html));
+        new_desk(vec![p]);
+        let shared = look();
+        let out = start(&shared, "humanize", json!({})).unwrap();
+        if differ { warned += 1 } else { quiet += 1 }
+        wrong.check(!out["replace_note"].is_null() == differ && out["replace_blocked"] == json!(false), html.len(), || format!("{html:?}: warning expected {differ}, got {}", out["replace_note"]));
+    }
+    assert!(quiet > 100 && warned > 100, "{quiet} {warned}");
+    wrong.end(500);
+}
+
+/// Only the list's space is excused: the space of an ordinary paragraph is part of how it looks.
+#[test]
+fn gd9_space_below_a_paragraph_outside_a_list_is_a_difference() {
+    let _t = turn();
+    let p_of = |style: &str, w: &str| format!("<p dir=\"ltr\" style=\"{style}\">{}</p>", span(SPAN, w));
+    let text = "one\ntwo\n";
+    for (second, warn) in [("line-height:1.38;margin-bottom:0pt;", false), ("line-height:1.38;margin-bottom:12pt;", true)] {
+        let mut p = docs(text, &[], (0, text.len() - 1));
+        p.html = Some(docs_clipboard_html(&format!("{}{}", p_of("line-height:1.38;margin-bottom:0pt;", "one"), p_of(second, "two"))));
+        new_desk(vec![p]);
+        let out = start(&look(), "humanize", json!({})).unwrap();
+        assert_eq!(!out["replace_note"].is_null(), warn, "{second}: {}", out["replace_note"]);
+    }
+}
+
+/// Every name on the clipboard is one of OLE's own notes, or there is none: it holds nothing.
+fn holds_nothing(c: &Clip) -> bool {
+    c.iter().all(|(n, _)| n.eq_ignore_ascii_case("DataObject") || n.eq_ignore_ascii_case("Ole Private Data"))
+}
+
+#[test]
+fn a4_a_cleared_clipboard_does_not_stop_a_replace_and_is_empty_again() {
+    let _t = turn();
+    let mut r = seeded(20);
+    let mut wrong = Wrong::default();
+    let mut done = 0;
+    // [nothing at all, OLE's notes, something that cannot be put back]
+    let mut seen = [0; 3];
+    while done < 400 {
+        let (text, blocks) = document(&mut r);
+        let Some(h) = highlight(&mut r, &text) else { continue };
+        done += 1;
+        let notes = ["DataObject", "Ole Private Data", "dataobject"];
+        let mut items: Vec<(&str, Vec<u8>)> = vec![];
+        for name in notes {
+            if r.chance(4) && !items.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
+                items.push((name, r.one(&[b"" as &[u8], b"\x08\0\0\0", b"notes about a copy"]).to_vec()));
+            }
+        }
+        // Sometimes there is more: a thing that only the program that copied it can hand over.
+        let more = r.chance(3);
+        if more {
+            items.push((r.one(&["Embed Source", "Native", "Object Descriptor", "Link Source", "MSDEVColumnSelect", "16"]), r.one(&[b"x" as &[u8], b"\x09\x04\0\0"]).to_vec()));
+            if items.last().unwrap().0 == "MSDEVColumnSelect" {
+                items.last_mut().unwrap().1.clear();
+            }
+        }
+        seen[if more { 2 } else if items.is_empty() { 0 } else { 1 }] += 1;
+        let ordinary_box = r.chance(3);
+        let view_only = !ordinary_box && r.chance(1);
+        let (said, before, document, started) = if ordinary_box {
+            new_desk(vec![box_of(2, "A note.")]);
+            let before = put_on_clipboard(&items);
+            let said = paste_in_a_box("New words.").map_err(|e| e.to_string());
+            later();
+            (said, before, "A note.".to_string(), true)
+        } else {
+            let mut p = docs(&text, &blocks, h);
+            p.view_only = view_only;
+            new_desk(vec![p]);
+            let before = put_on_clipboard(&items);
+            let shared = look();
+            let out = start(&shared, "paraphrase", json!({}));
+            later();
+            let started = out.is_ok();
+            // The tool itself reads the highlight and leaves the clipboard as it found it.
+            wrong.check(if more { clipboard() == before } else { holds_nothing(&clipboard()) }, items.len(), || format!("after the tool, clipboard {items:?} became {:?} ({out:?})", clipboard()));
+            let said = match &out {
+                Ok(o) => replace(&shared, "Quite new words.\nAnd a second line.", o["original"].as_str().unwrap()),
+                Err(e) => Err(e.clone()),
+            };
+            later();
+            (said, before, text.clone(), started)
+        };
+        let size = items.len() * 100 + text.len();
+        let what = || format!("clipboard {items:?}, box {ordinary_box}, view only {view_only}: {said:?}, document {:?}, clipboard afterwards {:?}", text_of(0), clipboard());
+        if more {
+            // Whatever is pasted or not, the person's clipboard is what it was.
+            wrong.check(clipboard() == before, size, what);
+        } else {
+            wrong.check(holds_nothing(&clipboard()), size, what);
+            wrong.check(started, size, what);
+            if view_only {
+                wrong.check(said.as_ref().is_err_and(|e| e.contains("did not take")), size, what);
+            } else {
+                wrong.check(said.is_ok() && text_of(0) != document && text_of(0).contains("ew words."), size, what);
+            }
+        }
+    }
+    assert!(seen.iter().all(|k| *k > 30), "{seen:?}");
+    wrong.end(done);
 }

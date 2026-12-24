@@ -193,6 +193,8 @@ pub mod world {
         pub docked: Vec<String>,
         /// What the tools were given: (tool, text).
         pub asked: Vec<(String, String)>,
+        /// What the model answers to the next tools; `None` for `answer_for` of the text.
+        pub model_says: Option<String>,
         /// The clipboard at each paste that a page took: (format name or number, bytes).
         pub pasted: Vec<Vec<(String, Vec<u8>)>>,
         later: Vec<(u64, Later)>,
@@ -787,11 +789,12 @@ pub mod commands {
         use anyhow::Result;
         fn given(tool: &str, text: &str) -> Result<Value> {
             crate::world::desk().asked.push((tool.into(), text.into()));
+            let said = crate::world::desk().model_says.clone().unwrap_or_else(|| answer_for(text));
             // A model takes a while: the person and the other tools go on.
             for _ in 0..10 {
                 crate::world::sleep(std::time::Duration::from_millis(5));
             }
-            Ok(json!({"rewritten": answer_for(text), "translation": answer_for(text)}))
+            Ok(json!({"rewritten": said, "translation": said}))
         }
         pub async fn paraphrase(_: &LlmConfig, text: &str, _: &str) -> Result<Value> { given("paraphrase", text) }
         pub async fn humanize(_: &LlmConfig, text: &str, _: &str, _: &str) -> Result<Value> { given("humanize", text) }

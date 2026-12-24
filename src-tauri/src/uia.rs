@@ -1408,10 +1408,14 @@ mod tests {
         s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()
     }
 
+    /// The tests below use the real clipboard, one at a time.
+    static ONE_CLIPBOARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// The real clipboard of this computer: what the person copied is there again after GSpot used it.
     /// One test for all cases, because there is one clipboard.
     #[test]
     fn the_clipboard_is_put_back_as_it_was() {
+        let _one = ONE_CLIPBOARD.lock().unwrap_or_else(|e| e.into_inner());
         const CF_DIB: u32 = 8;
         const CF_UNICODETEXT: u32 = 13;
         let html = raw::register_format("HTML Format").unwrap().get();
@@ -1461,5 +1465,56 @@ mod tests {
         }
         assert!(SavedClipboard::take().is_none());
         assert!(raw::is_format_avail(attachment));
+    }
+
+    /// What the clipboard holds now, by name.
+    fn formats_now() -> Vec<(u32, String)> {
+        let _open = open_clipboard().expect("the clipboard opens");
+        raw::EnumFormats::new().map(|f| (f, raw::format_name_big(f).unwrap_or_default())).collect()
+    }
+
+    /// A4: a clipboard that was cleared holds nothing but OLE's own notes, if anything. GSpot goes
+    /// on, and afterwards it is empty again.
+    #[test]
+    fn a4_a_cleared_clipboard_is_saved_and_is_empty_again() {
+        let _one = ONE_CLIPBOARD.lock().unwrap_or_else(|e| e.into_inner());
+        let uses_and_puts_back = |what: &str| {
+            let saved = SavedClipboard::take().unwrap_or_else(|| panic!("{what}: GSpot refused {:?}", formats_now()));
+            {
+                // What Google Docs does on Ctrl+C.
+                let _open = open_clipboard().expect("the clipboard opens");
+                raw::set_string("the highlighted text").unwrap();
+            }
+            drop(saved);
+            assert_eq!(formats_now(), vec![], "{what}: the clipboard is not empty again");
+        };
+        let put = |formats: &[u32]| {
+            let _open = open_clipboard().expect("the clipboard opens");
+            raw::empty().unwrap();
+            for f in formats {
+                raw::set_without_clear(*f, b"\x10\x03").unwrap();
+            }
+        };
+        let named = |name: &str| raw::register_format(name).unwrap().get();
+        let (object, private, embedded) = (named("DataObject"), named("Ole Private Data"), named("Embed Source"));
+        for notes in [vec![], vec![object], vec![private], vec![object, private]] {
+            put(&notes);
+            uses_and_puts_back(&format!("notes {notes:?}"));
+        }
+
+        // The same state, made by .NET itself.
+        let script = "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::SetText('words'); [System.Windows.Forms.Clipboard]::Clear()";
+        let done = std::process::Command::new("powershell").args(["-NoProfile", "-STA", "-Command", script]).status().expect("PowerShell runs");
+        assert!(done.success(), "PowerShell could not clear the clipboard");
+        let left = formats_now();
+        assert!(left.iter().all(|(_, name)| name == "DataObject" || name == "Ole Private Data"), "Clipboard.Clear() left {left:?}");
+        uses_and_puts_back("Clipboard.Clear()");
+
+        // An embedded object is something that the person copied, and GSpot cannot put it back.
+        for formats in [vec![embedded], vec![object, embedded], vec![object, private, embedded]] {
+            put(&formats);
+            assert!(SavedClipboard::take().is_none(), "{formats:?}");
+            assert!(raw::is_format_avail(embedded), "{formats:?}");
+        }
     }
 }

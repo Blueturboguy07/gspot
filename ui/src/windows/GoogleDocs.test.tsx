@@ -61,6 +61,12 @@ class Desktop {
   holdReplace = false;
   /** The host refuses the next Replace with this sentence and changes nothing. */
   refusal: string | null = null;
+  /** What the host answers to the next tools; `null` for `answerFor` of the text. */
+  answer: string | null = null;
+  /** How the host says it wrote; `null` for the way it writes to the box in front. */
+  method: "ax" | "paste" | null = null;
+  /** What the panel sent with each Replace. */
+  sent: string[] = [];
   settings: Record<string, unknown> = {
     llm: { provider: "publik", base_url: "", api_key: "", model: "m" }, dock_side: "left", rail_side: "right", user_name: "Ann Lee", search: { brave_key: "" },
     custom_voices: [], custom_audiences: [], dismissed: [], target_language: "Spanish", citation_style: "MLA", show_gbutton: true, show_underlines: true,
@@ -115,7 +121,7 @@ class Desktop {
     else text = b.text;
     this.runs.push({ feature, text });
     if (this.hold) await new Promise<void>((done) => this.held.push(done));
-    const said = answerFor(feature, text);
+    const said = this.answer ?? answerFor(feature, text);
     return {
       rewritten: said, translation: said, explanation: said, summary: feature === "paraphrase" ? "Here you are." : said, verdict: said, voice: "a voice", style: "", detected_language: "English",
       idioms: [], terms: [], changes: [], tones: [{ name: "Calm", confidence: 0.6 }], remember: [], ask: [], audience: "", authenticity: 80, ai_likelihood: 20, reasons: [], most_ai_sentence: "",
@@ -128,15 +134,16 @@ class Desktop {
   private replace(a: { start: number; end: number; text: string; source?: string | null }) {
     const b = this.front;
     if (this.refusal !== null) throw this.refusal;
+    this.sent.push(a.text);
     if (a.source != null) {
       if (!b.docs || b.page.highlight !== a.source) throw "The highlighted text is not the text that this answer is for. Highlight that text again, then press Replace.";
       b.page = { before: b.page.before + a.text, highlight: "", after: b.page.after };
-      return { method: "paste", new_text: a.text };
+      return { method: this.method ?? "paste", new_text: a.text };
     }
     // Without `source` the host writes to the box in front. In Google Docs that is a paste over whatever is highlighted.
     if (b.docs) b.page = { before: b.page.before + a.text, highlight: "", after: b.page.after };
     else b.text = b.text.slice(0, a.start) + a.text + b.text.slice(a.end);
-    return { method: b.docs ? "paste" : "ax", new_text: a.text };
+    return { method: this.method ?? (b.docs ? "paste" : "ax"), new_text: a.text };
   }
 }
 
@@ -859,5 +866,84 @@ describe("AI Chat: one press, one read", () => {
     expect(shown()).toContain(hint);
     await clickInto(notepad(NOTE));
     expect(shown()).not.toContain(hint);
+  });
+});
+
+// --- After the six faults of 2026-12-24 ------------------------------------------------------
+
+/** A small random generator with a fixed seed (mulberry32), so that a failure comes back. */
+function seeded(seed: number): (n: number) => number {
+  return (n) => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return (((t ^ (t >>> 14)) >>> 0) % 4294967296) % n;
+  };
+}
+
+describe("a finished Replace is called Replaced, however it was written", () => {
+  it.each(["paste", "ax"] as const)("Notepad, written by %s", async (method) => {
+    for (const { tool, start } of NOTEPAD_REWRITERS) {
+      await openPanel(notepad(NOTE));
+      desk.method = method;
+      await open(tool);
+      await press(start);
+      await press("Replace");
+      expect(toast(), tool).toBe("Replaced");
+      await act(async () => { root!.unmount(); });
+      root = null;
+    }
+  });
+
+  it("Google Docs", async () => {
+    await openPanel(googleDoc(FIRST));
+    await open("Paraphraser");
+    await press("Simple");
+    await press("Replace");
+    expect(toast()).toBe("Replaced");
+  });
+
+  it("gd7_every_finished_replace_is_called_replaced (seed 21)", async () => {
+    const r = seeded(21);
+    for (let round = 0; round < 24; round++) {
+      const docs = r(2) === 0;
+      const agent = docs || r(2) === 0 ? WINDOWS : MAC;
+      const i = r(3);
+      const { tool, start } = (docs ? REWRITERS : NOTEPAD_REWRITERS)[i]!;
+      const method = (["paste", "ax", null] as const)[r(3)]!;
+      await openPanel(docs ? googleDoc(FIRST) : notepad(NOTE), agent);
+      desk.method = method;
+      await open(tool);
+      await press(start);
+      await press("Replace");
+      const why = `round ${round}: ${tool}, docs ${docs}, ${agent === MAC ? "Mac" : "Windows"}, ${method}`;
+      expect(desk.sent, why).toHaveLength(1);
+      expect(toast(), why).toBe("Replaced");
+      await act(async () => { root!.unmount(); });
+      root = null;
+    }
+  });
+});
+
+describe("the panel shows the host's text as it is, and Replace sends what is shown", () => {
+  it("gd1_the_panel_shows_and_sends_the_text_of_the_host_line_end_for_line_end (seed 22)", async () => {
+    const r = seeded(22);
+    const WORDS = ["Ann", "Mill Road", "a  b", "<b>", "&amp;", "* item", "Grüße", "😀", "2.", "# no heading"];
+    for (let round = 0; round < 18; round++) {
+      const lines = Array.from({ length: 1 + r(4) }, () => Array.from({ length: 1 + r(3) }, () => WORDS[r(WORDS.length)]).join(" "));
+      const answer = lines.reduce((all, line) => all + (r(4) === 0 ? "\n\n" : "\n") + line);
+      const { tool, start } = REWRITERS[r(3)]!;
+      await openPanel(googleDoc(FIRST));
+      desk.answer = answer;
+      await open(tool);
+      await press(start);
+      const why = `round ${round}: ${tool} ${JSON.stringify(answer)}`;
+      expect(answerBox(), why).toBe(answer);
+      await press("Replace");
+      expect(desk.sent, why).toEqual([answer]);
+      expect(pageText(desk.front), why).toBe(`Chapter one.\n\n${answer}\n\nChapter two.`);
+      await act(async () => { root!.unmount(); });
+      root = null;
+    }
   });
 });

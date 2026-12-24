@@ -1164,3 +1164,176 @@ fn the_panel_moves_only_when_the_side_changes() {
     assert_eq!(save(settings("left", "right", "ollama")), ["left"]);
     assert_eq!(shared.lock().unwrap().settings.dock_side, "left");
 }
+
+// --- The six faults found in a real document on 2026-12-24 ----------------------------------------
+
+/// The person asks a tool with a Replace button, reads the answer in the panel and presses Replace.
+/// Returns what the panel showed, the warning, and what Replace reported.
+fn ask_and_replace(tool: &str, model: &str) -> (String, Value, Result<(), String>) {
+    desk().model_says = Some(model.into());
+    let shared = look();
+    let (args, field) = match tool {
+        "paraphrase" => (json!({"style": "Simple"}), "rewritten"),
+        "humanize" => (json!({"voice_name": "The Naturalist", "voice_description": "plain"}), "rewritten"),
+        _ => (json!({"target": "Spanish"}), "translation"),
+    };
+    let out = start(&shared, tool, args).unwrap_or_else(|e| panic!("{tool}: {e}"));
+    let shown = out[field].as_str().unwrap().to_string();
+    let said = replace(&shared, &shown, out["original"].as_str().unwrap());
+    later();
+    (shown, out["replace_note"].clone(), said)
+}
+const REWRITERS: [&str; 3] = ["paraphrase", "humanize", "translate"];
+
+/// GD1: an address written with Shift+Enter, in one paragraph, stays in one paragraph when the model
+/// gives it back on fewer or more lines.
+#[test]
+fn an_address_of_shift_enter_lines_stays_one_paragraph_with_more_or_fewer_lines() {
+    let _t = turn();
+    let text = "Send it to:\nAnn Lee\u{b}12 Mill Road\u{b}Old Town\nThank you.\n";
+    for tool in REWRITERS {
+        // A triple click takes the break at the end too; a drag does not.
+        for highlight in ["Ann Lee\u{b}12 Mill Road\u{b}Old Town\n", "Ann Lee\u{b}12 Mill Road\u{b}Old Town"] {
+            for (model, lines) in [("Ann Lee, 12 Mill Road\nOld Town", "Ann Lee, 12 Mill Road\u{b}Old Town"), ("Ann\nLee\n12 Mill Road\nOld Town", "Ann\u{b}Lee\u{b}12 Mill Road\u{b}Old Town")] {
+                new_desk(vec![docs_with(text, highlight)]);
+                let (shown, _, said) = ask_and_replace(tool, model);
+                assert_eq!(said, Ok(()), "{tool}");
+                assert_eq!(shown, model, "{tool}");
+                assert_eq!(text_of(0), format!("Send it to:\n{lines}\nThank you.\n"), "{tool} {highlight:?}");
+            }
+        }
+    }
+}
+
+/// With a paragraph break among the highlight's lines, the answer's own breaks are pasted.
+#[test]
+fn a_highlight_with_paragraphs_and_shift_enter_gets_the_breaks_of_the_answer() {
+    let _t = turn();
+    let text = "Before.\nOne\u{b}Two\nThree\nAfter.\n";
+    new_desk(vec![docs_with(text, "One\u{b}Two\nThree")]);
+    let (_, _, said) = ask_and_replace("paraphrase", "First\nSecond");
+    assert_eq!(said, Ok(()));
+    assert_eq!(text_of(0), "Before.\nFirst\nSecond\nAfter.\n");
+}
+
+/// GD1: the panel shows the empty lines that the document will get, and no others.
+#[test]
+fn what_the_person_reads_in_the_panel_is_what_stands_in_the_document() {
+    let _t = turn();
+    let text = "Title\nFirst line of words.\nSecond line of words.\nThe end.\n";
+    let highlight = "First line of words.\nSecond line of words.";
+    for tool in REWRITERS {
+        new_desk(vec![docs_with(text, highlight)]);
+        let (shown, _, said) = ask_and_replace(tool, "\n\nOne line.\n\n\nTwo lines.\r\n\r\n");
+        assert_eq!(said, Ok(()), "{tool}");
+        assert_eq!(shown, "One line.\nTwo lines.", "{tool}");
+        assert_eq!(text_of(0), "Title\nOne line.\nTwo lines.\nThe end.\n", "{tool}");
+
+        // The model only put an empty line between the same words: nothing would change.
+        new_desk(vec![docs_with(text, highlight)]);
+        let before = person_copied(&[("13", b"a phone number")]);
+        let (shown, _, said) = ask_and_replace(tool, "First line of words.\n\nSecond line of words.");
+        assert_eq!(shown, highlight, "{tool}: the panel shows no empty line that will not come");
+        let said = said.expect_err("there is nothing to replace");
+        assert!(said.contains("same") && said.contains("nothing to replace"), "{said}");
+        assert_eq!((text_of(0).as_str(), pastes()), (text, 0), "{tool}");
+        assert_eq!(clipboard(), before, "{tool}");
+    }
+}
+
+/// The empty line that the person has between two paragraphs is shown, and stays.
+#[test]
+fn the_persons_own_empty_line_is_shown_and_stays() {
+    let _t = turn();
+    new_desk(vec![docs_with(STORY, "Nobody slept well. \n\nChapter two.")]);
+    let (shown, _, said) = ask_and_replace("paraphrase", "All lay awake.\n\nPart two.");
+    assert_eq!(said, Ok(()));
+    assert_eq!(shown, "All lay awake.\n\nPart two.");
+    assert_eq!(text_of(0), STORY.replacen("Nobody slept well. \n\nChapter two.", "All lay awake.\n\nPart two.", 1));
+}
+
+/// GD1a: what the page is handed for several lines has no line end or space between its tags, where
+/// Google Docs would take one for a space of the document.
+#[test]
+fn several_lines_reach_the_page_with_nothing_between_the_tags() {
+    let _t = turn();
+    new_desk(vec![docs_with(STORY, "  The river was high that spring.\nNobody slept well. ")]);
+    let (_, _, said) = ask_and_replace("humanize", "The water rose.\nAll lay awake.");
+    assert_eq!(said, Ok(()));
+    let pasted = desk().pasted.clone();
+    let html = pasted[0].iter().find(|(f, _)| f == "HTML Format").map(|(_, b)| String::from_utf8(b.clone()).unwrap()).unwrap();
+    let page = &html[html.find("<html>").unwrap()..];
+    assert_eq!(page, "<html><body><!--StartFragment--><span style=\"white-space:pre-wrap\">&#160;&#160;The&#160;water&#160;rose.</span><br><span style=\"white-space:pre-wrap\">All&#160;lay&#160;awake.&#160;</span><!--EndFragment--></body></html>");
+    assert_eq!(text_of(0), STORY.replacen("  The river was high that spring.\nNobody slept well. ", "  The water rose.\nAll lay awake. ", 1));
+}
+
+/// GD9: a heading highlighted together with the paragraph under it becomes normal text, and the panel
+/// says so before Replace.
+#[test]
+fn a_heading_with_the_paragraph_under_it_is_announced_as_becoming_normal_text() {
+    let _t = turn();
+    let text = "Spring\nThe river was high.\nSummer\n";
+    for tool in REWRITERS {
+        let mut p = docs_with(text, "Spring\nThe river was high.");
+        p.blocks = vec![gspot_google_docs_tests::world::Block::Heading(2), Default::default(), gspot_google_docs_tests::world::Block::Heading(2)];
+        new_desk(vec![p]);
+        let (_, note, said) = ask_and_replace(tool, "Autumn\nThe river was low.");
+        let note = note.as_str().unwrap_or_default();
+        assert!(note.contains("heading") && note.contains("normal text"), "{tool}: {note:?}");
+        assert_eq!(said, Ok(()), "{tool}: the warning does not stop Replace");
+        assert_eq!(text_of(0), "Autumn\nThe river was low.\nSummer\n", "{tool}");
+    }
+    // The other way round, the text is not turned into normal text by this rule.
+    let mut p = docs_with(text, "The river was high.\nSummer");
+    p.blocks = vec![gspot_google_docs_tests::world::Block::Heading(2), Default::default(), gspot_google_docs_tests::world::Block::Heading(2)];
+    new_desk(vec![p]);
+    let (_, note, _) = ask_and_replace("paraphrase", "Water.\nAutumn");
+    let note = note.as_str().unwrap_or_default();
+    assert!(!note.is_empty() && !note.contains("normal text"), "{note:?}");
+}
+
+/// The list items of a Google Docs copy, with the space above the first and below the last.
+fn docs_list(items: &[&str]) -> String {
+    let last = items.len() - 1;
+    let li: String = items.iter().enumerate().map(|(i, words)| {
+        let (top, bottom) = (if i == 0 { 12 } else { 0 }, if i == last { 12 } else { 0 });
+        format!("<li dir=\"ltr\" style=\"list-style-type:disc;\" aria-level=\"1\"><p dir=\"ltr\" style=\"line-height:1.38;margin-top:{top}pt;margin-bottom:{bottom}pt;\" role=\"presentation\">{}</p></li>", span(PLAIN, words))
+    }).collect();
+    format!("<ul style=\"margin-top:0;margin-bottom:0;\">{li}</ul>")
+}
+
+/// GD9: a plain list is one look, so there is nothing to warn of.
+#[test]
+fn a_plain_list_gets_no_warning_although_the_first_and_last_item_have_space_around() {
+    let _t = turn();
+    let text = "Buy:\nmilk\neggs\nbread\nToday.\n";
+    for items in [&["milk", "eggs"][..], &["milk", "eggs", "bread"][..]] {
+        let highlight = items.join("\n");
+        for tool in REWRITERS {
+            new_desk(vec![formatted(text, &highlight, &docs_list(items))]);
+            let answer = vec!["oats"; items.len()].join("\n");
+            let (_, note, said) = ask_and_replace(tool, &answer);
+            assert_eq!(note, Value::Null, "{tool} {items:?}");
+            assert_eq!(said, Ok(()));
+            assert_eq!(text_of(0), text.replacen(&highlight, &answer, 1));
+        }
+    }
+}
+
+/// A4: a person whose clipboard was cleared (by a password manager, or .NET's Clipboard.Clear()) can
+/// still press Replace, and the clipboard is empty afterwards.
+#[test]
+fn replace_works_with_a_cleared_clipboard_and_leaves_it_empty() {
+    let _t = turn();
+    let notes: [&[(&str, &[u8])]; 4] = [&[], &[("DataObject", b"\x10\x03")], &[("Ole Private Data", b"notes")], &[("DataObject", b"\x10\x03"), ("Ole Private Data", b"notes")]];
+    for left in notes {
+        for tool in REWRITERS {
+            new_desk(vec![docs_with(STORY, RIVER)]);
+            person_copied(left);
+            let (_, _, said) = ask_and_replace(tool, "The water rose.");
+            assert_eq!(said, Ok(()), "{tool} {left:?}");
+            assert_eq!(text_of(0), STORY.replace(RIVER, "The water rose."));
+            assert!(clipboard().iter().all(|(n, _)| n == "DataObject" || n == "Ole Private Data"), "{tool} {left:?}: {:?}", clipboard());
+        }
+    }
+}
