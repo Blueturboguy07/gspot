@@ -209,8 +209,9 @@ fn every_address_of_a_google_docs_document_works() {
 /// GD1 and A5, for highlights of the story picked with a fixed seed, also ones that are there twice or
 /// start and end in the white space. The person's spaces and line breaks around the words stay as they are, and
 /// each line of an answer with as many lines goes where a line of the highlight was, so the breaks
-/// between them stay too. The two highlights named first start or end with spaces on an otherwise empty
-/// piece of a line.
+/// between them stay too. The answer's lines go in without the spaces and tabs at their ends, also where
+/// the highlight's own line ends in them; those behind the highlight's last word stay. The two highlights
+/// named first start or end with spaces on an otherwise empty piece of a line.
 #[test]
 fn replace_changes_only_the_highlight_and_keeps_the_spaces_and_line_breaks_around_it() {
     let _t = turn();
@@ -233,6 +234,7 @@ fn replace_changes_only_the_highlight_and_keeps_the_spaces_and_line_breaks_aroun
         }
     }
     let done = highlights.len();
+    let mut inner_ends = 0;
     for (n, &(a, b)) in highlights.iter().enumerate() {
         let piece = &STORY[a..b];
         let mut p = docs(STORY);
@@ -248,12 +250,19 @@ fn replace_changes_only_the_highlight_and_keeps_the_spaces_and_line_breaks_aroun
         let core = piece.trim();
         let lead = &piece[..piece.find(core).unwrap()];
         let tail = &piece[lead.len() + core.len()..];
-        let expected = format!("{}{lead}{}{tail}{}", &STORY[..a], answer_for(piece), &STORY[b..]);
+        // GD1: the lines of the answer, without spaces and tabs at their ends. A line without words is
+        // no line of the answer: the highlight's own stands there.
+        let answered = answer_for(piece);
+        let new: Vec<&str> = answered.split('\n').map(|l| if l.trim().is_empty() { l } else { l.trim_end_matches([' ', '\t']) }).collect();
+        let new = new.join("\n");
+        inner_ends += (new != answered) as usize;
+        let expected = format!("{}{lead}{new}{tail}{}", &STORY[..a], &STORY[b..]);
         let got = text_of(0);
         if said.is_err() || got != expected || clipboard() != before {
             wrong.push((piece.len(), format!("highlight {piece:?} at {a}: {said:?}\n  became   {got:?}\n  expected {expected:?}")));
         }
     }
+    assert!(inner_ends > 20, "too few highlights hold a line that ends in a space: {inner_ends}");
     wrong.sort();
     let shown: Vec<&String> = wrong.iter().take(8).map(|(_, w)| w).collect();
     assert!(wrong.is_empty(), "{} of {done} highlights went wrong. The smallest:\n{shown:#?}", wrong.len());
@@ -1353,6 +1362,11 @@ fn line_end_cases() -> Vec<(&'static str, &'static str, &'static str, &'static s
     const ADDRESS: &str = "To:\nAnn Lee\u{b}12 Mill Road\u{b}Old Town\nThanks.\n";
     const GAP: &str = "Top.\nred one\n\nred two\nEnd.\n";
     const ENDS: &str = "Top.\nred one  \nred two \nEnd.\n";
+    const TABS: &str = "Top.\nred one\t\nred two \t\nEnd.\n";
+    const SOFT_TABS: &str = "Top.\nred one\t\u{b}red two\t\nEnd.\n";
+    const HARD: &str = "Top.\nred one\u{a0}\nred two\nEnd.\n";
+    const HARD_LINE: &str = "Top.\nred one\n\u{a0}\nred two\nEnd.\n";
+    const HARD_SOFT: &str = "Top.\nred one\u{b}\u{a0}\u{b}red two\nEnd.\n";
     let three = "red one\nred two\nred three";
     let address = "Ann Lee\u{b}12 Mill Road\u{b}Old Town";
     vec![
@@ -1373,6 +1387,13 @@ fn line_end_cases() -> Vec<(&'static str, &'static str, &'static str, &'static s
         ("the person's own spaces at the ends, new words", ENDS, "red one  \nred two ", "Uno \nDos  ", "Uno\nDos "),
         ("the person's own spaces at the ends, one line more", ENDS, "red one  \nred two ", "Uno \nDos  \nTres\t", "Uno\nDos\nTres "),
         ("one line that ends in the person's space", ENDS, "red two ", "Dos.  \t", "Dos. "),
+        ("the person's tabs at the ends, new words", TABS, "red one\t\nred two \t", "Uno \nDos  ", "Uno\nDos \t"),
+        ("the person's tabs at the ends, one line more", TABS, "red one\t\nred two \t", "Uno\t\nDos\t\nTres ", "Uno\nDos\nTres \t"),
+        ("one line that ends in the person's tab", TABS, "red two \t", "Dos.  ", "Dos. \t"),
+        ("Shift+Enter lines that end in tabs", SOFT_TABS, "red one\t\u{b}red two\t", "Uno\nDos", "Uno\u{b}Dos\t"),
+        ("the person's no-break space at an inner line end goes with its line", HARD, "red one\u{a0}\nred two", "red one \nred two\t", "red one\nred two"),
+        ("a line of one no-break space that the answer keeps", HARD_LINE, "red one\n\u{a0}\nred two", "Uno \n\u{a0} \t\nDos ", "Uno\n\u{a0}\nDos"),
+        ("a line of one no-break space between Shift+Enters", HARD_SOFT, "red one\u{b}\u{a0}\u{b}red two", "Uno\n\u{a0}\nDos\t", "Uno\u{b}\u{a0}\u{b}Dos"),
     ]
 }
 
@@ -1409,6 +1430,40 @@ fn a_no_break_space_of_the_answer_stays_also_at_the_end_of_a_line() {
     assert_eq!(text_of(0), "Top.\n5\u{a0}km\u{a0}\nPrix\u{a0}: 3\u{a0}\u{a0}\u{20ac}\nSee\u{a0}\nyou.\nEnd.\n");
 }
 
+/// GD1: the last line of the answer is a line like the others: a no-break space that ends it stays.
+#[test]
+fn a_no_break_space_that_ends_the_answers_last_line_stays() {
+    let _t = turn();
+    let text = "Top.\nred one\nred two\nEnd.\n";
+    let mut wrong = vec![];
+    for (what, highlight, model, new) in [
+        ("one line", "red one", "Uno\u{a0}", "Uno\u{a0}"),
+        ("as many lines", "red one\nred two", "Uno\nDos\u{a0}", "Uno\nDos\u{a0}"),
+        ("spaces and a break behind it", "red one\nred two", "Uno\nDos\u{a0} \t\n", "Uno\nDos\u{a0}"),
+        ("another number of lines", "red one\nred two", "Uno\u{a0}", "Uno\u{a0}"),
+        ("nothing else is new", "red one\nred two", "red one\nred two\u{a0}", "red one\nred two\u{a0}"),
+    ] {
+        for through_the_panel in [true, false] {
+            new_desk(vec![docs_with(text, highlight)]);
+            let before = person_copied(&[("13", b"a phone number")]);
+            let said = if through_the_panel {
+                ask_and_replace("paraphrase", model).2
+            } else {
+                let shared = look();
+                let out = start(&shared, "paraphrase", json!({})).unwrap();
+                let said = replace(&shared, model, out["original"].as_str().unwrap());
+                later();
+                said
+            };
+            let expected = text.replacen(highlight, new, 1);
+            if said != Ok(()) || text_of(0) != expected || clipboard() != before {
+                wrong.push(format!("{what}, panel {through_the_panel}: highlight {highlight:?}, model {model:?}: said {said:?}\n  became   {:?}\n  expected {expected:?}", text_of(0)));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} failures:\n{}", wrong.len(), wrong.join("\n"));
+}
+
 /// GD1: an answer that differs from the highlight only by spaces and tabs at line ends is the same text.
 #[test]
 fn an_answer_that_only_differs_by_spaces_at_line_ends_is_the_same_text() {
@@ -1423,6 +1478,9 @@ fn an_answer_that_only_differs_by_spaces_at_line_ends_is_the_same_text() {
         ("Shift+Enter lines that end in spaces", "red one \u{b}red two\nEnd.\n", "red one \u{b}red two", "red one\nred two "),
         ("an empty line of the person's", "red one\n\nred two\nEnd.\n", "red one\n\nred two", "red one \n\t\nred two "),
         ("a no-break space inside the line", "Top.\n5\u{a0}km\nred two\n", "5\u{a0}km\nred two", "5\u{a0}km \nred two "),
+        ("the highlight's lines end in tabs, the model's do not", "Top.\nred one\t\nred two\t\nEnd.\n", "red one\t\nred two\t", "red one\nred two"),
+        ("Shift+Enter lines that end in tabs", "red one\t\u{b}red two\nEnd.\n", "red one\t\u{b}red two", "red one \nred two\t"),
+        ("a line of one no-break space", "Top.\nred one\n\u{a0}\nred two\n", "red one\n\u{a0}\nred two", "red one \n\u{a0} \nred two\t"),
     ] {
         for listed in [false, true] {
             for tool in REWRITERS {

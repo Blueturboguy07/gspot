@@ -193,7 +193,7 @@ fn answer(r: &mut Rng, n: usize) -> String {
 /// GD1: what the highlight `sel` must have become.
 fn exact(sel: &str, a: &str) -> String {
     let (lines, breaks) = parts(sel);
-    let mut a = a.replace('\r', "").trim().to_string();
+    let mut a = tidy(a).trim().to_string();
     let new: Vec<String> = a.split('\n').filter(|l| !l.trim().is_empty()).map(String::from).collect();
     let first = &lines[0];
     let last = &lines[lines.len() - 1];
@@ -217,10 +217,11 @@ fn exact(sel: &str, a: &str) -> String {
     format!("{}{indent}{body}{trail}{}", breaks[0], breaks[breaks.len() - 1])
 }
 
-/// GD1: (m1 ... mm) = (l1 ... ln), the answer's lines are the highlight's, so nothing is pasted. The
-/// spaces in front of the first line and behind the last are kept either way (m1, mn).
+/// GD1: (m1 ... mm) = (l1 ... ln), the answer's lines are the highlight's, so nothing is pasted. Spaces
+/// and tabs at the ends of lines do not count, and the spaces in front of the first line and behind the
+/// last are kept either way (m1, mn).
 fn same_lines(sel: &str, a: &str) -> bool {
-    let lines = |s: &str| s.replace('\r', "").replace('\u{b}', "\n").trim().split('\n').filter(|l| !l.trim().is_empty()).map(String::from).collect::<Vec<_>>();
+    let lines = |s: &str| tidy(&s.replace('\u{b}', "\n")).trim().split('\n').filter(|l| !l.trim().is_empty()).map(String::from).collect::<Vec<_>>();
     lines(sel) == lines(a)
 }
 
@@ -811,7 +812,7 @@ fn gd1_a_paragraph_of_one_space_in_the_middle_does_not_move_the_breaks() {
     let out = start(&shared, "humanize", json!({})).unwrap();
     replace(&shared, "A\nB\nC", out["original"].as_str().unwrap()).unwrap();
     later();
-    assert_eq!(text_of(0).replace(" \n", "\n"), "A\u{b}B\n\nC\n");
+    assert_eq!(text_of(0), "A\u{b}B\n \nC\n");
 }
 
 /// A copy whose HTML does not show the paragraphs: the breaks of the plain text are the ones to keep.
@@ -1478,8 +1479,8 @@ fn gd1_the_spaces_and_tabs_at_the_ends_of_the_answers_lines_never_reach_the_docu
     let mut done = 0;
     // [as many lines, more or fewer, only the spaces differ]
     let mut seen = [0; 3];
-    // [only Shift+Enter between the lines, list items, the highlight's own lines end in spaces]
-    let mut of = [0; 3];
+    // [only Shift+Enter between the lines, list items, the highlight's own lines end in spaces, in a tab]
+    let mut of = [0; 4];
     while done < 700 {
         let (text, blocks) = match r.n(4) {
             0 => document(&mut r),
@@ -1487,6 +1488,8 @@ fn gd1_the_spaces_and_tabs_at_the_ends_of_the_answers_lines_never_reach_the_docu
             2 => items(&mut r),
             _ => spaced_document(&mut r),
         };
+        // Half of the time the spaces at the ends of the person's lines are tabs.
+        let text = if r.chance(5) { text.replace(" \n", "\t\n").replace(" \u{b}", "\t\u{b}") } else { text };
         let Some((i, mut j)) = highlight(&mut r, &text) else { continue };
         if blocks[0] == Block::Cell {
             j = j.min(text.len() - 1);
@@ -1520,6 +1523,7 @@ fn gd1_the_spaces_and_tabs_at_the_ends_of_the_answers_lines_never_reach_the_docu
         of[0] += (n >= 2 && !breaks[1..n].iter().any(|b| b.contains('\n'))) as usize;
         of[1] += matches!(blocks[text[..i].matches('\n').count()], Block::Item(_)) as usize;
         of[2] += lines.iter().any(|l| l.ends_with(' ')) as usize;
+        of[3] += lines.iter().any(|l| l.ends_with('\t')) as usize;
         let s = if same { sel.to_string() } else { exact(sel, &tidy(&a)) };
         let expected = if same { text.clone() } else { format!("{}{s}{}", &text[..i], &text[j..]) };
         let expected_shown = s.replace('\u{b}', "\n").trim().to_string();
