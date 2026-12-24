@@ -1077,8 +1077,9 @@ fn with_blank_lines(plain: &str, breaks: Vec<String>) -> Vec<String> {
 fn replacement(source: &str, html: &str, answer: &str) -> Option<String> {
     let plain = source.replace('\r', "");
     // Spaces that a model adds at the end of a line go. They stay on a line that has them in the highlight.
-    let mut own = plain.trim().split('\n').filter(|line| !line.trim().is_empty()).map(|line| line != line.trim_end());
-    let line = |line: &str| if !line.trim().is_empty() && own.next() == Some(true) { line.to_string() } else { line.trim_end().to_string() };
+    let words = |line: &str| line.trim_end_matches([' ', '\t']).to_string();
+    let mut own = plain.trim().split('\n').filter(|line| !line.trim().is_empty()).map(|line| line != words(line));
+    let line = |line: &str| if !line.trim().is_empty() && own.next() == Some(true) { line.to_string() } else { words(line) };
     let mut answer = answer.replace('\r', "").trim().split('\n').map(line).collect::<Vec<_>>().join("\n");
     // A model likes to add empty lines between paragraphs: none where the highlight has none.
     while !plain.trim().contains("\n\n") && answer.contains("\n\n") {
@@ -1087,7 +1088,7 @@ fn replacement(source: &str, html: &str, answer: &str) -> Option<String> {
     let filled = |line: &&str| !line.trim().is_empty();
     // The same words on the same lines: the empty lines between them stay the highlight's own, so
     // nothing would change.
-    if answer.split('\n').filter(filled).map(str::trim_end).eq(plain.trim().split('\n').filter(filled).map(str::trim_end)) {
+    if answer.split('\n').filter(filled).map(words).eq(plain.trim().split('\n').filter(filled).map(words)) {
         return None;
     }
     let lines: Vec<&str> = plain.split('\n').filter(filled).collect();
