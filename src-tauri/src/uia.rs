@@ -1072,6 +1072,11 @@ fn with_blank_lines(plain: &str, breaks: Vec<String>) -> Vec<String> {
     breaks.into_iter().zip(blank).enumerate().map(with).collect()
 }
 
+/// The spaces and breaks around a text that are not part of it. A no-break space is part of it.
+fn outer(c: char) -> bool {
+    c.is_whitespace() && c != '\u{a0}'
+}
+
 /// What to paste over `source` (the highlight's plain text, with its `html`) so that only its words
 /// become `answer`: its own line breaks and outer spaces stay. `None` when `answer` is the same text.
 fn replacement(source: &str, html: &str, answer: &str) -> Option<String> {
@@ -1089,7 +1094,6 @@ fn replacement(source: &str, html: &str, answer: &str) -> Option<String> {
     answer.drain(..answer.iter().position(|line| filled(&line.as_str())).unwrap_or(answer.len()));
     answer.truncate(answer.iter().rposition(|line| filled(&line.as_str())).map_or(0, |i| i + 1));
     let answer = answer.join("\n");
-    let outer = |c: char| c.is_whitespace() && c != '\u{a0}';
     let answer = answer.trim_matches(outer);
     let answer = answer.strip_prefix(indent.trim_matches(outer)).unwrap_or(answer);
     let mut answer = answer.strip_suffix(trail.trim_matches(outer)).unwrap_or(answer).to_string();
@@ -1143,7 +1147,7 @@ fn replacement(source: &str, html: &str, answer: &str) -> Option<String> {
 /// `answer` as Replace will put it in over `source`, for the panel to show: with the empty lines that
 /// the document will have, and no others.
 pub fn as_put(source: &str, answer: &str) -> String {
-    replacement(source, "", answer).unwrap_or_else(|| source.replace('\r', "")).trim().to_string()
+    replacement(source, "", answer).unwrap_or_else(|| source.replace('\r', "")).trim_matches(outer).to_string()
 }
 
 /// `text` as the Windows "HTML Format": a span without a style of its own for each line, so that the

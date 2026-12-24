@@ -20,7 +20,7 @@ such space and stays. `=` between lines of `a` and of the highlight does not cou
     a' = a,                        otherwise
 
 With `(m₁ … mₘ) = (l₁ … lₙ)` nothing is pasted and GSpot says that the new text is the same.
-**What the panel shows** for a highlight is `s` without its outer breaks and spaces, `↓` shown as a
+**What the panel shows** for a highlight is `s` without its outer breaks and spaces (no-break spaces stay, because Replace puts in what is shown), `↓` shown as a
 line end (`l₁ b₁ … lₙ` when nothing would change): no empty line that the document will not get.
 `m₁` keeps the leading spaces of `l₁`, `mₙ` the trailing spaces of `lₙ` (tabs and no-break spaces
 too). A no-break space of `a` at either end stays, once: it is not added to the one `lₙ` or `l₁` has. No break is added or removed
