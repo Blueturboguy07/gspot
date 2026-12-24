@@ -1187,7 +1187,8 @@ fn copy_and_swap(ready: &dyn Fn() -> bool, swap: Option<(String, String)>) -> Re
         let unused = |e| anyhow!("GSpot could not use the clipboard: {e}");
         raw::set_string(&new).map_err(unused)?;
         // Google Docs adds a paragraph to a pasted plain text that has line breaks; this HTML it pastes as it is.
-        if new.contains('\n') {
+        // A Shift+Enter ("\u{b}") is a line break too.
+        if new.contains(['\n', '\u{b}']) {
             let format = raw::register_format("HTML Format").ok_or_else(|| anyhow!("GSpot could not use the clipboard. Try again."))?;
             raw::set_without_clear(format.get(), cf_html(&new).as_bytes()).map_err(unused)?;
         }
