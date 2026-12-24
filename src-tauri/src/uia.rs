@@ -1078,18 +1078,30 @@ fn replacement(source: &str, html: &str, answer: &str) -> Option<String> {
     let plain = source.replace('\r', "");
     // Spaces at the end of a line are not part of its words. A no-break space is.
     let words = |line: &str| line.trim_end_matches([' ', '\t']).to_string();
-    let mut answer = answer.replace('\r', "").split('\n').map(words).collect::<Vec<_>>().join("\n").trim().to_string();
+    let filled = |line: &&str| !line.trim().is_empty();
+    let lines: Vec<&str> = plain.split('\n').filter(filled).collect();
+    let first = lines.first().copied().unwrap_or_default();
+    let last = lines.last().copied().unwrap_or_default();
+    let (indent, trail) = (&first[..first.len() - first.trim_start().len()], &last[last.trim_end().len()..]);
+    // The answer from its first line with words to its last one. A no-break space of its own at either
+    // end stays, unless the highlight has it there already: that one stays by itself.
+    let mut answer: Vec<String> = answer.replace('\r', "").split('\n').map(words).collect();
+    answer.drain(..answer.iter().position(|line| filled(&line.as_str())).unwrap_or(answer.len()));
+    answer.truncate(answer.iter().rposition(|line| filled(&line.as_str())).map_or(0, |i| i + 1));
+    let answer = answer.join("\n");
+    let outer = |c: char| c.is_whitespace() && c != '\u{a0}';
+    let answer = answer.trim_matches(outer);
+    let answer = answer.strip_prefix(indent.trim_matches(outer)).unwrap_or(answer);
+    let mut answer = answer.strip_suffix(trail.trim_matches(outer)).unwrap_or(answer).to_string();
     // A model likes to add empty lines between paragraphs: none where the highlight has none.
     while !plain.trim().contains("\n\n") && answer.contains("\n\n") {
         answer = answer.replace("\n\n", "\n");
     }
-    let filled = |line: &&str| !line.trim().is_empty();
     // The same words on the same lines: the empty lines between them stay the highlight's own, so
     // nothing would change.
     if answer.split('\n').filter(filled).map(str::to_string).eq(plain.trim().split('\n').filter(filled).map(words)) {
         return None;
     }
-    let lines: Vec<&str> = plain.split('\n').filter(filled).collect();
     let html = fragment(html);
     let mut breaks = line_breaks(&html);
     if breaks.len() != lines.len() + 1 {
@@ -1115,9 +1127,6 @@ fn replacement(source: &str, html: &str, answer: &str) -> Option<String> {
         let between = breaks.get(1..lines.len()).unwrap_or_default();
         if !between.is_empty() && between.iter().all(|b| !b.contains('\n')) { answer.replace('\n', "\u{b}") } else { answer.clone() }
     };
-    let first = lines.first().copied().unwrap_or_default();
-    let last = lines.last().copied().unwrap_or_default();
-    let (indent, trail) = (&first[..first.len() - first.trim_start().len()], &last[last.trim_end().len()..]);
     // In a table cell the line breaks around the text belong to the table.
     let (mut lead, mut tail) = (String::new(), String::new());
     if !html.contains("<td") {
