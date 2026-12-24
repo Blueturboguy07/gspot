@@ -1436,3 +1436,289 @@ fn a4_a_cleared_clipboard_does_not_stop_a_replace_and_is_empty_again() {
     assert!(seen.iter().all(|k| *k > 30), "{seen:?}");
     wrong.end(done);
 }
+
+// --- GD1: the lines of the answer count without the spaces and tabs at their ends ------------
+
+/// What a model leaves at the end of a line.
+const TAILS: &[&str] = &["", " ", " ", "  ", "\t", " \t "];
+
+/// The answer with spaces and tabs at the ends of its lines, the blank ones too, with either line end.
+fn untidy(r: &mut Rng, a: &str) -> String {
+    let lines: Vec<String> = a.replace('\r', "").split('\n').map(|l| format!("{l}{}", r.one(TAILS))).collect();
+    lines.join(r.one(&["\n", "\n", "\r\n"]))
+}
+/// GD1: the lines without the spaces and tabs at their ends.
+fn tidy(s: &str) -> String {
+    s.replace('\r', "").split('\n').map(|l| l.trim_end_matches([' ', '\t'])).collect::<Vec<_>>().join("\n")
+}
+/// List items of two levels, some of them ending in a space or made of Shift+Enter lines.
+fn items(r: &mut Rng) -> (String, Vec<Block>) {
+    let (mut lines, mut blocks) = (vec![], vec![]);
+    for _ in 0..2 + r.n(4) {
+        let mut line = words(r);
+        if r.chance(2) {
+            line = format!("{line}{}\u{b}{}", r.one(&["", " "]), words(r));
+        }
+        if r.chance(3) {
+            line.push(' ');
+        }
+        lines.push(line);
+        blocks.push(Block::Item(r.one(&[1, 1, 2])));
+    }
+    (lines.join("\n") + "\n", blocks)
+}
+
+/// The answer goes to the document twice: as the panel shows it and hands it back, and as the model
+/// gave it, straight to the command.
+#[test]
+fn gd1_the_spaces_and_tabs_at_the_ends_of_the_answers_lines_never_reach_the_document() {
+    let _t = turn();
+    let mut r = seeded(21);
+    let (mut wrong, mut raw_wrong) = (Wrong::default(), Wrong::default());
+    let mut done = 0;
+    // [as many lines, more or fewer, only the spaces differ]
+    let mut seen = [0; 3];
+    // [only Shift+Enter between the lines, list items, the highlight's own lines end in spaces]
+    let mut of = [0; 3];
+    while done < 700 {
+        let (text, blocks) = match r.n(4) {
+            0 => document(&mut r),
+            1 => verses(&mut r),
+            2 => items(&mut r),
+            _ => spaced_document(&mut r),
+        };
+        let Some((i, mut j)) = highlight(&mut r, &text) else { continue };
+        if blocks[0] == Block::Cell {
+            j = j.min(text.len() - 1);
+        }
+        let sel = &text[i..j];
+        let part_of_a_line = lines_at(&text).iter().any(|(at, l)| {
+            let (from, to) = (i.max(*at), j.min(at + l.len()));
+            from < to && text[from..to].trim().is_empty() && !l.trim().is_empty()
+        });
+        if sel.trim().is_empty() || part_of_a_line || (sel.starts_with('\n') && matches!(blocks[text[..i].matches('\n').count()], Block::Item(_))) {
+            continue;
+        }
+        let (lines, breaks) = parts(sel);
+        let n = lines.len();
+        let a = match r.n(4) {
+            // The highlight's own words: nothing but the white space at the line ends is the model's.
+            0 => {
+                let own = tidy(&lines.join("\n"));
+                untidy(&mut r, &own)
+            }
+            k => {
+                let m = if k == 1 { n } else { 1 + r.n(4) };
+                let said = answer(&mut r, m);
+                untidy(&mut r, &said)
+            }
+        };
+        done += 1;
+        let same = same_lines(&tidy(&sel.replace('\u{b}', "\n")), &tidy(&a));
+        let m = tidy(&a).split('\n').filter(|l| !l.trim().is_empty()).count();
+        seen[if same { 2 } else { (m != n) as usize }] += 1;
+        of[0] += (n >= 2 && !breaks[1..n].iter().any(|b| b.contains('\n'))) as usize;
+        of[1] += matches!(blocks[text[..i].matches('\n').count()], Block::Item(_)) as usize;
+        of[2] += lines.iter().any(|l| l.ends_with(' ')) as usize;
+        let s = if same { sel.to_string() } else { exact(sel, &tidy(&a)) };
+        let expected = if same { text.clone() } else { format!("{}{s}{}", &text[..i], &text[j..]) };
+        let expected_shown = s.replace('\u{b}', "\n").trim().to_string();
+        let size = sel.len() + a.len();
+        for through_the_panel in [true, false] {
+            new_desk(vec![docs(&text, &blocks, (i, j))]);
+            desk().model_says = Some(a.clone());
+            let before = put_on_clipboard(&[("13", b"a phone number".to_vec())]);
+            let shared = look();
+            let out = start(&shared, "paraphrase", json!({})).unwrap();
+            let shown = out["rewritten"].as_str().unwrap_or_default().to_string();
+            let said = replace(&shared, if through_the_panel { &shown } else { &a }, out["original"].as_str().unwrap());
+            later();
+            let got = text_of(0);
+            let what = || format!("document {text:?} {blocks:?}\n highlight {sel:?} at {i}\n model {a:?}\n panel    {shown:?}\n expected {expected_shown:?}\n said {said:?}\n became   {got:?}\n expected {expected:?}");
+            let into = if through_the_panel { &mut wrong } else { &mut raw_wrong };
+            if through_the_panel {
+                into.check(shown == expected_shown, size, what);
+            }
+            into.check(got == expected && clipboard() == before, size, what);
+            if same {
+                into.check(said.as_ref().is_err_and(|e| e.contains("same") || e.contains("nothing to replace")) && pastes() == 0, size, what);
+            } else {
+                into.check(said.is_ok(), size, what);
+            }
+        }
+    }
+    assert!(seen.iter().all(|k| *k > 100) && of.iter().all(|k| *k > 80), "the generator must reach each case: {seen:?} {of:?}");
+    wrong.0.extend(raw_wrong.0);
+    wrong.end(done * 2);
+}
+
+// --- GD9: the warning that the text above becomes a heading --------------------------------
+
+fn says_heading_above(note: &str) -> bool {
+    note.contains("above") && note.contains("heading")
+}
+fn says_normal_text(note: &str) -> bool {
+    note.contains("normal text")
+}
+
+/// Copies of headings of every level, paragraphs, list items (also with a heading in them), links,
+/// empty paragraphs and lines that hold only spaces or tabs, which are no runs of text.
+#[test]
+fn gd9_a_heading_last_under_other_text_is_said_to_turn_that_text_into_a_heading() {
+    let _t = turn();
+    let mut r = seeded(22);
+    let mut wrong = Wrong::default();
+    let text = "One two three four.\n";
+    // [heading last under other text, only headings, heading above a plain paragraph, heading and a list item last, no heading]
+    let mut seen = [0; 5];
+    let mut blank_behind = 0;
+    for _ in 0..1500 {
+        let mut html = String::new();
+        let mut runs: Vec<(&str, &str)> = vec![];
+        let mut tagged = false;
+        let kinds: &[&str] = match r.n(7) {
+            0 => &["h1", "h2", "h3", "h4", "h5", "h6"],
+            1 => &["h2"],
+            _ => &["p", "p", "h1", "h2", "h3", "li", "lih"],
+        };
+        let mut blank_last = false;
+        for _ in 0..1 + r.n(5) {
+            if r.chance(1) {
+                html += "<br />";
+                continue;
+            }
+            let blank = r.chance(2);
+            let block = if blank { r.one(&["p", "h1", "h2", "li"]) } else { r.one(kinds) };
+            let look = if r.chance(8) { "" } else { "color:#ff0000;" };
+            let word = if blank { r.one(&[" ", "  ", "\t", " \t "]) } else { r.one(&["one", "two", "R&amp;D", "a\tb", "x\u{a0}y", "end "]) };
+            let mut words = span(&format!("font-weight:400;{look}"), word);
+            if !blank && r.chance(1) {
+                words = format!("<a href=\"https://example.com\" style=\"text-decoration:none;\">{words}</a>");
+                tagged = true;
+            }
+            if !blank {
+                runs.push((block, look));
+            }
+            blank_last = blank;
+            let head = |tag: &str| format!("<{tag} dir=\"ltr\" style=\"line-height:1.38;margin-top:18pt;margin-bottom:6pt;\">{words}</{tag}>");
+            html += &match block {
+                "li" => format!("<ul><li dir=\"ltr\" aria-level=\"1\"><p dir=\"ltr\">{words}</p></li></ul>"),
+                "lih" => format!("<ul><li dir=\"ltr\" aria-level=\"1\">{}</li></ul>", head("h2")),
+                "p" => format!("<p dir=\"ltr\">{words}</p>"),
+                tag => head(tag),
+            };
+        }
+        if runs.is_empty() {
+            continue;
+        }
+        let in_heading = |b: &str| b.starts_with('h') || b == "lih";
+        let heading = runs.iter().any(|(b, _)| in_heading(b));
+        let last = runs.last().unwrap().0;
+        let above = in_heading(last) && runs.iter().any(|(b, _)| !in_heading(b));
+        let normal = heading && last == "p";
+        let warned = tagged || runs.iter().any(|x| *x != runs[0]);
+        seen[if !heading { 4 } else if above { 0 } else if normal { 2 } else if runs.iter().all(|(b, _)| in_heading(b)) { 1 } else { 3 }] += 1;
+        blank_behind += (blank_last && above) as usize;
+        let mut p = docs(text, &[], (0, text.len() - 1));
+        p.html = Some(docs_clipboard_html(&html));
+        new_desk(vec![p]);
+        let shared = look();
+        let out = start(&shared, "paraphrase", json!({})).unwrap();
+        let note = out["replace_note"].as_str().unwrap_or_default().to_string();
+        let what = || format!("{html:?}: note {note:?} (above {above}, normal text {normal}, warning {warned})");
+        wrong.check(!note.is_empty() == warned && out["replace_blocked"] == json!(false), html.len(), what);
+        wrong.check(says_heading_above(&note) == above, html.len(), what);
+        wrong.check(says_normal_text(&note) == normal, html.len(), what);
+        // A warning never stops Replace.
+        let said = replace(&shared, "New words.", out["original"].as_str().unwrap());
+        later();
+        wrong.check(said.is_ok(), html.len(), what);
+    }
+    assert!(seen.iter().all(|k| *k > 50) && blank_behind > 20, "{seen:?} {blank_behind}");
+    wrong.end(1500);
+}
+
+/// The warning against what Google Docs then does: paragraphs and headings, empty paragraphs and lines
+/// of spaces between them. A highlight that starts or ends on a line without words is left out, as what
+/// Docs does with it is not measured.
+#[test]
+fn gd9_the_warning_says_what_replace_then_does_to_headings_and_paragraphs() {
+    let _t = turn();
+    let mut r = seeded(23);
+    let mut wrong = Wrong::default();
+    let mut done = 0;
+    // [the text above became a heading, a heading became normal text, neither]
+    let mut seen = [0; 3];
+    let mut empty_between = 0;
+    while done < 500 {
+        let (mut lines, mut blocks) = (vec![], vec![]);
+        let paragraphs = 2 + r.n(4);
+        for k in 0..paragraphs {
+            // Empty lines and lines of spaces stand between the others more often than at an end.
+            if r.chance(if k > 0 && k + 1 < paragraphs { 4 } else { 1 }) {
+                lines.push(r.one(&["", "", "  ", "\t"]).to_string());
+                blocks.push(Block::Para);
+            } else {
+                let mut line = words(&mut r);
+                if r.chance(2) {
+                    line = format!("{line}\u{b}{}", words(&mut r));
+                }
+                if r.chance(2) {
+                    line.push(' ');
+                }
+                lines.push(line);
+                blocks.push(r.one(&[Block::Para, Block::Para, Block::Heading(1), Block::Heading(2), Block::Heading(3)]));
+            }
+        }
+        let text = lines.join("\n") + "\n";
+        let Some((mut i, mut j)) = highlight(&mut r, &text) else { continue };
+        if r.chance(3) {
+            (i, j) = (0, text.len());
+        }
+        let sel = &text[i..j];
+        let body = sel.strip_suffix('\n').unwrap_or(sel);
+        let with_words = |p: &str| !p.trim().is_empty();
+        if !body.split('\n').next().is_some_and(with_words) || !body.split('\n').next_back().is_some_and(with_words) {
+            continue;
+        }
+        done += 1;
+        let first = text[..i].matches('\n').count();
+        let pieces: Vec<&str> = body.split('\n').collect();
+        let kinds: Vec<Block> = pieces.iter().enumerate().filter(|(_, p)| with_words(p)).map(|(k, _)| blocks[first + k]).collect();
+        let is_heading = |b: &Block| matches!(b, Block::Heading(_));
+        // Inside one paragraph Docs copies spans only, and the paragraph keeps its kind.
+        let several = pieces.len() > 1;
+        let last = *kinds.last().unwrap();
+        let above = several && is_heading(&last) && kinds.iter().any(|k| !is_heading(k));
+        let normal = several && !is_heading(&last) && kinds.iter().any(is_heading);
+        seen[if above { 0 } else if normal { 1 } else { 2 }] += 1;
+        empty_between += (above && pieces.iter().any(|p| !with_words(p))) as usize;
+        let m = 1 + r.n(4);
+        let a = answer(&mut r, m);
+        if same_lines(sel, &a) {
+            continue;
+        }
+        new_desk(vec![docs(&text, &blocks, (i, j))]);
+        let shared = look();
+        let out = start(&shared, "humanize", json!({})).unwrap();
+        let note = out["replace_note"].as_str().unwrap_or_default().to_string();
+        let said = replace(&shared, &a, out["original"].as_str().unwrap());
+        later();
+        let now = desk().pages[0].clone();
+        // The paragraphs that came out of the highlight.
+        let others = text.matches('\n').count() - sel.strip_suffix('\n').unwrap_or(sel).matches('\n').count();
+        let after: Vec<Block> = (first..first + (now.text.matches('\n').count() - others) + 1).map(|k| now.block(k)).collect();
+        let what = || format!("document {text:?} {blocks:?}\n highlight {sel:?}\n answer {a:?}: {said:?}\n note {note:?}\n became {:?} {after:?}", now.text);
+        wrong.check(said.is_ok(), text.len(), what);
+        wrong.check(says_heading_above(&note) == above, text.len(), what);
+        wrong.check(says_normal_text(&note) == normal, text.len(), what);
+        if above {
+            wrong.check(after.iter().all(|b| *b == last), text.len(), what);
+        }
+        if normal {
+            wrong.check(after.iter().all(|b| *b == Block::Para), text.len(), what);
+        }
+    }
+    wrong.end(done);
+    assert!(seen.iter().all(|k| *k > 60) && empty_between > 15, "{seen:?} {empty_between}");
+}

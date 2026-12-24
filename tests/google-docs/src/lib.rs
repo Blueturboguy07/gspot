@@ -303,11 +303,21 @@ pub mod world {
                         p.highlight.1 -= 1;
                     }
                     let (first, gone) = (p.paragraph_at(p.highlight.0), p.highlighted().matches('\n').count());
-                    let look = p.block(first);
-                    if first + 1 < p.blocks.len() {
-                        let to = (first + 1 + gone).min(p.blocks.len());
-                        p.blocks.splice(first + 1..to, std::iter::repeat(look).take(text.matches('\n').count()));
+                    let mut look = p.block(first);
+                    // Measured: from an ordinary paragraph through the heading below it, all of it becomes
+                    // a heading of that level, an empty line between them too. The other way round all of it
+                    // becomes ordinary (GD9). So with a heading in it, the last paragraph with highlighted
+                    // words decides. A highlight that takes no words of its first paragraph is not measured.
+                    let words_of_first = p.highlighted().split('\n').next().is_some_and(|l| !l.trim().is_empty());
+                    let last = p.block(first + p.highlighted().trim_end().matches('\n').count());
+                    if words_of_first && (matches!(look, Block::Heading(_)) || matches!(last, Block::Heading(_))) {
+                        look = last;
                     }
+                    if p.blocks.len() <= first + gone {
+                        p.blocks.resize(first + gone + 1, Block::Para);
+                    }
+                    p.blocks[first] = look;
+                    p.blocks.splice(first + 1..first + gone + 1, std::iter::repeat(look).take(text.matches('\n').count()));
                     let at = p.highlight.0;
                     p.write(&text);
                     // In a table cell the pasted text stays highlighted.

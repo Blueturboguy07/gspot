@@ -161,3 +161,31 @@ fn a_paste_keeps_the_break_that_ends_the_highlight_and_leaves_a_cell_highlighted
     let d = desk();
     assert_eq!((d.pages[0].text.as_str(), d.pages[0].highlighted()), ("Name\nBo\nAge", "Bo"));
 }
+
+/// Measured in a real document: a highlight from an ordinary paragraph through the heading below it,
+/// replaced, makes the paragraph a heading of the same level, and an empty line between them too.
+/// The other way round (GD9) the heading becomes ordinary.
+#[test]
+fn a_paste_over_a_paragraph_and_a_heading_gives_all_of_it_the_look_of_the_last() {
+    let _t = turn();
+    use Block::*;
+    let two = format!("{}<br>{}", line("A"), line("B"));
+    let three = format!("{}<br><br>{}", line("A"), line("B"));
+    for (text, blocks, words, inside, becomes, kinds) in [
+        ("Plain.\nHead\nNext.", vec![Para, Heading(2), Para], "Plain.\nHead", &two, "A\nB\nNext.", vec![Heading(2), Heading(2), Para]),
+        ("Plain.\n\nHead\nNext.", vec![Para, Para, Heading(3), Para], "Plain.\n\nHead", &three, "A\n\nB\nNext.", vec![Heading(3), Heading(3), Heading(3), Para]),
+        ("Head\nPlain.\nNext.", vec![Heading(1), Para, Para], "Head\nPlain.", &two, "A\nB\nNext.", vec![Para, Para, Para]),
+    ] {
+        new_desk(vec![docs(text, &blocks, span_of(text, words))]);
+        {
+            let mut d = desk();
+            let html = d.register("HTML Format");
+            let page = format!("<html><body><!--StartFragment-->{inside}<!--EndFragment--></body></html>");
+            d.set_clip(vec![(TEXT, b"not this".to_vec()), (html, page.into_bytes())]);
+        }
+        chord(&[key(VK_CONTROL, false), key(VK_V, false), key(VK_V, true), key(VK_CONTROL, true)]);
+        let d = desk();
+        assert_eq!(d.pages[0].text, becomes, "{text:?}");
+        assert_eq!((0..kinds.len()).map(|k| d.pages[0].block(k)).collect::<Vec<_>>(), kinds, "{text:?}");
+    }
+}
