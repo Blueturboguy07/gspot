@@ -814,3 +814,17 @@ fn c8_ai_chat_has_the_same_limit_for_the_highlight_as_the_tools() {
     later();
     assert!(said.contains("too long"), "{said:?}");
 }
+
+#[test]
+fn gd9_css_spacing_is_immaterial_but_the_end_of_a_colored_span_matters() {
+    let _t = turn();
+    let red = span("color:red;", "One");
+    for (rest, warn) in [(span("color: red;", " two"), false), (" two".into(), true)] {
+        let mut page = docs("One two", &[], (0, 7));
+        page.html = Some(docs_clipboard_html(&format!("{red}{rest}")));
+        new_desk(vec![page]);
+        let out = start(&look(), "humanize", json!({})).unwrap();
+        assert_eq!(out["replace_blocked"], false);
+        assert_eq!(!out["replace_note"].is_null(), warn, "{rest:?}");
+    }
+}
