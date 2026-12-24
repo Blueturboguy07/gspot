@@ -394,6 +394,14 @@ pub async fn run_feature_inner(app: &AppHandle, shared: &Shared, name: &str, arg
         _ => return Err(format!("unknown feature {name}")),
     };
     if args["highlighted"] == true {
+        // The panel shows what Replace will put in.
+        #[cfg(windows)]
+        for field in ["rewritten", "translation"] {
+            if let (Some(source), Some(answer)) = (args["text"].as_str(), out[field].as_str()) {
+                let shown = crate::uia::as_put(source, answer);
+                out[field] = json!(shown);
+            }
+        }
         out["original"] = args["text"].clone();
         out["replace_note"] = args["replace_note"].clone();
         out["replace_blocked"] = args["replace_blocked"].clone();

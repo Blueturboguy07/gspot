@@ -847,6 +847,10 @@ enum Saved {
 /// this and leaves them out too). The text, tables and pictures of the same copy have other formats.
 const OBJECT_FORMATS: [&str; 9] = ["DataObject", "Ole Private Data", "Object Descriptor", "ObjectLink", "OwnerLink", "Link Source", "Link Source Descriptor", "Native", "Embed Source"];
 
+/// OLE's own notes about a copy. With nothing beside them the clipboard holds nothing: .NET's
+/// Clipboard.Clear() leaves them behind.
+const OLE_NOTES: [&str; 2] = ["DataObject", "Ole Private Data"];
+
 const WOULD_LOSE: &str = "GSpot stopped, because it could not put back what you copied last. Copy a few words of plain text, then try again.";
 
 /// What was on the clipboard. `put_back`, or dropping it, puts it back.
@@ -893,7 +897,8 @@ impl SavedClipboard {
             };
             saved.push((*f, item));
         }
-        let kept = formats.is_empty() || saved.iter().any(|(f, item)| *f != CF_LOCALE && !matches!(item, Saved::Mark));
+        let empty = formats.iter().all(|(_, name)| OLE_NOTES.iter().any(|n| n.eq_ignore_ascii_case(name)));
+        let kept = empty || saved.iter().any(|(f, item)| *f != CF_LOCALE && !matches!(item, Saved::Mark));
         kept.then(|| Self { items: Some(saved), seq: raw::seq_num() })
     }
 
@@ -966,16 +971,23 @@ fn replace_check(text: &str, html: &str) -> Result<Option<&'static str>, &'stati
     if cells == 0 && html.contains("docs-internal-guid") && text.starts_with(['\r', '\n']) && line_breaks(&html)[0].is_empty() {
         return Err("Replace would change the line breaks here, so start the highlight at the first word and start the tool again, or press Copy and paste it yourself.");
     }
-    // A paste takes the formatting of the place where the highlight starts: what is the same all through stays.
-    let lost = ["<a ", "<b>", "<strong", "<i>", "<em>", "<u>"].iter().any(|f| html.contains(f)) || mixed(&html);
+    // A paste gives all of it one kind of paragraph and one look: what is the same all through stays.
+    let looks = looks(&html);
+    // A heading with a paragraph after it: the whole takes the kind of the paragraph.
+    let heading = |block: &str| block.starts_with('h') && block[1..].starts_with(|c: char| c.is_ascii_digit());
+    if looks.iter().any(|(_, block, _)| heading(block)) && looks.last().is_some_and(|(item, block, _)| item.is_empty() && block.split(' ').next() == Some("p")) {
+        return Ok(Some("Replace will turn the heading in this highlight into normal text. Links and mixed formatting in it will be lost too."));
+    }
+    let lost = ["<a ", "<b>", "<strong", "<i>", "<em>", "<u>"].iter().any(|f| html.contains(f)) || looks.iter().any(|look| *look != looks[0]);
     Ok(lost.then_some("Replace cannot keep links or mixed formatting, so some formatting in this highlight will be lost."))
 }
 
-/// Do the words of the highlight differ in how they look (bold, color, font, heading, list level)?
-fn mixed(html: &str) -> bool {
+/// How each run of words in the highlight looks: its list item, its block and its span style (bold,
+/// color, font, heading, list level).
+fn looks(html: &str) -> Vec<(&str, String, &str)> {
     let (mut item, mut block, mut span) = ("", "", "");
-    let mut first = None;
-    html.split('<').skip(1).any(|piece| {
+    let mut looks = Vec::new();
+    for piece in html.split('<').skip(1) {
         let (tag, words) = piece.split_once('>').unwrap_or((piece, ""));
         match tag.split(' ').next().unwrap_or_default() {
             "li" => item = tag,
@@ -986,8 +998,24 @@ fn mixed(html: &str) -> bool {
             "/span" => span = "",
             _ => {}
         }
-        !words.trim().is_empty() && *first.get_or_insert((item, block, span)) != (item, block, span)
-    })
+        if !words.trim().is_empty() {
+            // Docs puts space above the first item of a list and below the last: that is the list's.
+            looks.push((item, if item.is_empty() { block.to_string() } else { without_margins(block) }, span));
+        }
+    }
+    looks
+}
+
+/// A tag without the space above and below that its style asks for.
+fn without_margins(tag: &str) -> String {
+    let mut tag = tag.to_string();
+    for name in ["margin-top:", "margin-bottom:"] {
+        if let Some(at) = tag.find(name) {
+            let end = tag[at..].find([';', '"']).map_or(tag.len(), |n| at + n + usize::from(tag[at + n..].starts_with(';')));
+            tag.replace_range(at..end, "");
+        }
+    }
+    tag
 }
 
 /// The line breaks of a highlight, read from its HTML: the ones before its first line, after each
@@ -1049,10 +1077,12 @@ fn replacement(source: &str, html: &str, answer: &str) -> Option<String> {
     while !plain.trim().contains("\n\n") && answer.contains("\n\n") {
         answer = answer.replace("\n\n", "\n");
     }
-    if answer == plain.trim() {
+    let filled = |line: &&str| !line.trim().is_empty();
+    // The same words on the same lines: the empty lines between them stay the highlight's own, so
+    // nothing would change.
+    if answer.split('\n').filter(filled).eq(plain.trim().split('\n').filter(filled)) {
         return None;
     }
-    let filled = |line: &&str| !line.trim().is_empty();
     let lines: Vec<&str> = plain.split('\n').filter(filled).collect();
     let html = fragment(html);
     let mut breaks = line_breaks(&html);
@@ -1071,7 +1101,14 @@ fn replacement(source: &str, html: &str, answer: &str) -> Option<String> {
     let breaks = with_blank_lines(&plain, breaks);
     // As many lines as the highlight has: each goes where one of its lines was.
     let new: Vec<&str> = answer.split('\n').filter(filled).collect();
-    let body = if new.len() == lines.len() { new.iter().enumerate().map(|(i, line)| format!("{}{line}", if i > 0 { &breaks[i] } else { "" })).collect() } else { answer.clone() };
+    let body = if new.len() == lines.len() {
+        new.iter().enumerate().map(|(i, line)| format!("{}{line}", if i > 0 { &breaks[i] } else { "" })).collect()
+    } else {
+        // Another number of lines. Where all breaks between the highlight's lines are Shift+Enter,
+        // those of the answer are too.
+        let between = breaks.get(1..lines.len()).unwrap_or_default();
+        if !between.is_empty() && between.iter().all(|b| !b.contains('\n')) { answer.replace('\n', "\u{b}") } else { answer.clone() }
+    };
     let first = lines.first().copied().unwrap_or_default();
     let last = lines.last().copied().unwrap_or_default();
     let (indent, trail) = (&first[..first.len() - first.trim_start().len()], &last[last.trim_end().len()..]);
@@ -1088,6 +1125,12 @@ fn replacement(source: &str, html: &str, answer: &str) -> Option<String> {
     Some(format!("{lead}{indent}{body}{trail}{tail}"))
 }
 
+/// `answer` as Replace will put it in over `source`, for the panel to show: with the empty lines that
+/// the document will have, and no others.
+pub fn as_put(source: &str, answer: &str) -> String {
+    replacement(source, "", answer).unwrap_or_else(|| source.replace('\r', "")).trim().to_string()
+}
+
 /// `text` as the Windows "HTML Format": a span without a style of its own for each line, so that the
 /// words take the formatting of the place, and "<br>" between the lines.
 fn cf_html(text: &str) -> String {
@@ -1098,7 +1141,8 @@ fn cf_html(text: &str) -> String {
         let l = l.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace(' ', "&#160;").replace('\u{b}', "&#11;");
         format!("<span style=\"white-space:pre-wrap\">{l}</span>")
     };
-    let (open, close) = ("<html><body>\r\n<!--StartFragment-->", "<!--EndFragment-->\r\n</body></html>");
+    // No line end between the tags: Google Docs takes one after the last span for a space.
+    let (open, close) = ("<html><body><!--StartFragment-->", "<!--EndFragment--></body></html>");
     let inside = text.split('\n').map(line).collect::<Vec<_>>().join("<br>");
     // The header says at which bytes the page and the highlight start and end; its length never changes.
     let header = |a: usize, b: usize, c: usize, d: usize| format!("Version:0.9\r\nStartHTML:{a:010}\r\nEndHTML:{b:010}\r\nStartFragment:{c:010}\r\nEndFragment:{d:010}\r\n");

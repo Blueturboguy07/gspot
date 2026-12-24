@@ -31,7 +31,7 @@ export function RewriteResult({ ctx, madeFor, source, note, blocked, rewritten, 
       return;
     }
     setBusy(true);
-    try { const r = await ipc.replaceRange(rewritten, madeFor, source); ctx.toast(r.method === "ax" ? "Replaced" : "Replaced via paste"); }
+    try { await ipc.replaceRange(rewritten, madeFor, source); ctx.toast("Replaced"); }
     catch (err) { ctx.toast(String(err)); }
     finally { setBusy(false); }
   };

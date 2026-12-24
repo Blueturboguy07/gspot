@@ -9,18 +9,24 @@ The highlight is `D[i,j) = b₀ l₁ b₁ … lₙ bₙ`, where each `lₖ` is a
 string of breaks, together with the spaces and tabs of any blank line between them. `c` and `h` are the plain text and HTML that Ctrl+C gives for it, `a` is the
 answer, `m₁ … mₘ` are the non-blank lines of `a`.
 
-**GD1. Exact replace.** For every highlight that is not refused (GD2) and every `a` that differs from it:
+**GD1. Exact replace.** For every highlight that is not refused (GD2) and every `a` with `(m₁ … mₘ) ≠ (l₁ … lₙ)`:
 
     D' = D[0,i) · s · D[j,|D|)
     m = n:  s = b₀ m₁ b₁ … mₙ bₙ
-    m ≠ n:  s = b₀ a bₙ,   and  (no empty line inside D[i,j))  ⇒  (no empty line in s)
+    m ≠ n:  s = b₀ a' bₙ,  and  (no empty line inside D[i,j))  ⇒  (no empty line in s)
+    a' = a with every break as ↓,  if n ≥ 2 ∧ (∀ 0 < k < n: ¶ ∉ bₖ)
+    a' = a,                        otherwise
 
+With `(m₁ … mₘ) = (l₁ … lₙ)` nothing is pasted and GSpot says that the new text is the same.
+**What the panel shows** for a highlight is `s` without its outer breaks and spaces, `↓` shown as a
+line end (`l₁ b₁ … lₙ` when nothing would change): no empty line that the document will not get.
 `m₁` keeps the leading spaces of `l₁`, `mₙ` the trailing spaces of `lₙ`. No break is added or removed
 outside what `a` itself brings when `m ≠ n`. A highlight inside one table cell has `b₀ = bₙ = ∅`.
 
 **GD1a. What is pasted.** `p = s` without one final `¶` of `bₙ` (the paste leaves that one in the
 document). `¶ ∈ p ∨ ↓ ∈ p` ⇒ the clipboard carries `p` as HTML too: one span with no style but
-`white-space:pre-wrap` for each line, `<br>` between lines. No foreign formatting.
+`white-space:pre-wrap` for each line, `<br>` between lines. No foreign formatting, and no line end
+or space between the tags.
 
 **GD2. Refusals.** `refused(c,h)` ⇔ `h` has a picture ∨ the highlight holds more than one table cell,
 or a cell and text beside the table ∨ (`c` starts with a break ∧ `h` does not). Highlights of several
@@ -49,8 +55,10 @@ as `¶` and the outer breaks cut.
 
 **GD9. The formatting warning.** For a highlight that is not refused, the warning shows ⇔ `h` has a
 link, bold, italic or underline tag, or two non-blank runs of text in it differ in list item, block
-(paragraph or heading level) or span style. A highlight that looks the same all through keeps its
-look, so it has no warning.
+(paragraph or heading level) or span style. In a list item the space above and below is not a
+difference: it is the list's. A highlight that looks the same all through keeps its look, so it has
+no warning. With a heading in `h` and its last run in a plain paragraph, the warning says that the
+heading becomes normal text.
 
 ## Every app
 
@@ -60,7 +68,8 @@ rewrite does not touch). A `t` that starts with white space has `p₁ = ∅`.
 
 **A4. The clipboard is the person's** (Windows, `uia.rs`). For every Replace that pastes, in Google
 Docs or any other box: the clipboard after = the clipboard before (text, formats, pictures, files).
-If GSpot cannot put it back, it does not paste.
+If GSpot cannot put it back, it does not paste. An empty clipboard (no format, or only OLE's own
+`DataObject` and `Ole Private Data`, as `Clipboard.Clear()` leaves) is saved and put back as empty.
 
 **A5. Outer spaces and breaks** (the panel's Replace). Let the replaced words be `o = x o' y` and the
 answer `a = u a' v`, where `x`, `y`, `u`, `v` are its outer spaces and line breaks. The words become

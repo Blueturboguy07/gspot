@@ -30,6 +30,10 @@ with `¶` for `\r\n`.
 | `&#11;` | Shift+Enter break |
 | Ctrl+Shift+V | nothing, in this browser |
 
+Edge on Windows hands a page the whole "HTML Format", from `<html>` to `</html>`, with its line ends
+(measured 2026-12-24 on a GitHub runner). A line end after the last `<span>` reached Google Docs as
+one space more at the end, so GSpot writes none between the tags.
+
 One Ctrl+Z restores the document after one paste. In a table cell the pasted text stays highlighted.
 
 Kept by the paste: a look that is the same all through (font, color, bold, italic, heading level,
