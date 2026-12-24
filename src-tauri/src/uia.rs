@@ -973,8 +973,12 @@ fn replace_check(text: &str, html: &str) -> Result<Option<&'static str>, &'stati
     }
     // A paste gives all of it one kind of paragraph and one look: what is the same all through stays.
     let looks = looks(&html);
-    // A heading with a paragraph after it: the whole takes the kind of the paragraph.
+    // The whole takes the kind of the last paragraph: a heading there makes headings of the text above
+    // it, a paragraph there makes a paragraph of a heading above it.
     let heading = |block: &str| block.starts_with('h') && block[1..].starts_with(|c: char| c.is_ascii_digit());
+    if looks.last().is_some_and(|(_, block, _)| heading(block)) && looks.iter().any(|(_, block, _)| !heading(block)) {
+        return Ok(Some("Replace will turn the text above the heading into a heading too. Links and mixed formatting in it will be lost too."));
+    }
     if looks.iter().any(|(_, block, _)| heading(block)) && looks.last().is_some_and(|(item, block, _)| item.is_empty() && block.split(' ').next() == Some("p")) {
         return Ok(Some("Replace will turn the heading in this highlight into normal text. Links and mixed formatting in it will be lost too."));
     }
@@ -1072,15 +1076,16 @@ fn with_blank_lines(plain: &str, breaks: Vec<String>) -> Vec<String> {
 /// become `answer`: its own line breaks and outer spaces stay. `None` when `answer` is the same text.
 fn replacement(source: &str, html: &str, answer: &str) -> Option<String> {
     let plain = source.replace('\r', "");
+    // Spaces that a model leaves at the end of a line are not part of its words.
+    let mut answer = answer.replace('\r', "").split('\n').map(str::trim_end).collect::<Vec<_>>().join("\n").trim().to_string();
     // A model likes to add empty lines between paragraphs: none where the highlight has none.
-    let mut answer = answer.replace('\r', "").trim().to_string();
     while !plain.trim().contains("\n\n") && answer.contains("\n\n") {
         answer = answer.replace("\n\n", "\n");
     }
     let filled = |line: &&str| !line.trim().is_empty();
     // The same words on the same lines: the empty lines between them stay the highlight's own, so
     // nothing would change.
-    if answer.split('\n').filter(filled).eq(plain.trim().split('\n').filter(filled)) {
+    if answer.split('\n').filter(filled).eq(plain.trim().split('\n').filter(filled).map(str::trim_end)) {
         return None;
     }
     let lines: Vec<&str> = plain.split('\n').filter(filled).collect();

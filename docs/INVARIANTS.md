@@ -7,7 +7,8 @@ Measurements behind these rules: `docs/GOOGLE-DOCS-CLIPBOARD.md`.
 A document `D` is a string. A break is `¶` (new paragraph) or `↓` (Shift+Enter, same paragraph).
 The highlight is `D[i,j) = b₀ l₁ b₁ … lₙ bₙ`, where each `lₖ` is a non-blank line and each `bₖ` a
 string of breaks, together with the spaces and tabs of any blank line between them. `c` and `h` are the plain text and HTML that Ctrl+C gives for it, `a` is the
-answer, `m₁ … mₘ` are the non-blank lines of `a`.
+answer, `m₁ … mₘ` are the non-blank lines of `a`, both without the spaces and tabs that `a` has at the end
+of a line. `=` between lines of `a` and of the highlight does not count spaces at their ends.
 
 **GD1. Exact replace.** For every highlight that is not refused (GD2) and every `a` with `(m₁ … mₘ) ≠ (l₁ … lₙ)`:
 
@@ -58,7 +59,8 @@ link, bold, italic or underline tag, or two non-blank runs of text in it differ 
 (paragraph or heading level) or span style. In a list item the space above and below is not a
 difference: it is the list's. A highlight that looks the same all through keeps its look, so it has
 no warning. With a heading in `h` and its last run in a plain paragraph, the warning says that the
-heading becomes normal text.
+heading becomes normal text. With its last run in a heading and another run that is in none, the
+warning says that the text above becomes a heading too.
 
 ## Every app
 
