@@ -1,4 +1,5 @@
-//! T3 of docs/INVARIANTS.md: a long text is cut for the model and joined again. Generated texts, fixed seed.
+//! T3 of docs/INVARIANTS.md: a long text is cut for the model and joined again. Generated texts, fixed seed;
+//! `SEED=<n>` moves the generators to other texts.
 use grammarlama_lib::features::chunk_paragraphs;
 
 struct Rng(u64);
@@ -12,9 +13,14 @@ impl Rng {
     }
 }
 
+fn seeded(n: u64) -> Rng {
+    let other: u64 = std::env::var("SEED").map_or(0, |s| s.parse().expect("SEED is a number"));
+    Rng(n ^ other.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+}
+
 #[test]
 fn t3_the_pieces_join_to_the_text_and_a_cut_at_a_sentence_keeps_its_space_out_of_the_piece() {
-    let mut r = Rng(11);
+    let mut r = seeded(11);
     let mut wrong: Vec<(usize, String)> = vec![];
     let mut cuts = 0;
     for _ in 0..3_000 {
@@ -59,7 +65,7 @@ fn t3_the_pieces_join_to_the_text_and_a_cut_at_a_sentence_keeps_its_space_out_of
 
 #[test]
 fn t3_the_pieces_of_indented_paragraphs_join_to_the_text() {
-    let mut r = Rng(12);
+    let mut r = seeded(12);
     for _ in 0..3_000 {
         let mut text = String::new();
         for _ in 0..1 + r.n(4) {
@@ -82,4 +88,40 @@ fn t3_the_pieces_of_indented_paragraphs_join_to_the_text() {
 fn t3_an_empty_line_before_a_long_indented_paragraph_stays_out_of_the_pieces() {
     let pieces = chunk_paragraphs("Hi.\n\n  Aaaa bbbb cccc.", 10);
     assert!(pieces.iter().all(|(p, _)| p.trim_end() == p), "{pieces:?}");
+}
+
+#[test]
+fn t3_no_piece_starts_or_ends_with_white_space_and_nothing_of_the_text_is_lost() {
+    let mut r = seeded(15);
+    let mut wrong: Vec<(usize, String)> = vec![];
+    let (mut several, mut leading) = (0, 0);
+    // Every kind of white space: spaces, tabs, line breaks of every writing, and wide or unbreakable spaces.
+    let space = [" ", " ", "  ", "\t", "\n", "\n\n", "\r\n", "\r", " \n  \n", "\u{b}", "\u{c}", "\u{a0}", "\u{2003}", "\u{3000}", "\u{2028}"];
+    let word = ["The", "tank", "caf\u{e9}", "\u{1f600}", "Dr.", "e.g.", "3.5", "\u{65e5}\u{672c}\u{3002}", "oil.", "Why?", "No!", "\"so.\"", "(yes.)", "...", ".", "-", "abcdefghijklmnopqrstuvwxyz"];
+    for _ in 0..8_000 {
+        let mut text = String::new();
+        if r.n(3) == 0 {
+            text += r.one(&space);
+        }
+        for _ in 0..r.n(24) {
+            text += r.one(&word);
+            for _ in 0..r.one(&[0, 1, 1, 1, 1, 2, 3]) {
+                text += r.one(&space);
+            }
+        }
+        let max = 1 + r.one(&[0, 1, 2, 5, 9, 20, 40, 120, 900]) + r.n(4);
+        let pieces = chunk_paragraphs(&text, max);
+        several += (pieces.len() > 1) as usize;
+        leading += text.starts_with(char::is_whitespace) as usize;
+        let joined: String = pieces.iter().map(|(p, s)| format!("{p}{s}")).collect();
+        let edged = pieces.iter().any(|(p, _)| p.trim() != p);
+        let first = !text.starts_with(char::is_whitespace) || pieces.first().is_some_and(|(p, _)| p.is_empty());
+        if joined != text || edged || !first {
+            wrong.push((text.len(), format!("max {max}, text {text:?}, pieces {pieces:?}")));
+        }
+    }
+    wrong.sort();
+    let shown: Vec<&String> = wrong.iter().take(4).map(|(_, w)| w).collect();
+    assert!(wrong.is_empty(), "{} failures. The smallest:\n{shown:#?}", wrong.len());
+    assert!(several > 2_000 && leading > 1_000, "the texts must be cut, and start with white space: {several} {leading}");
 }
