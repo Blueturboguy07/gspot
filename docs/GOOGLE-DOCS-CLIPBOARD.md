@@ -31,8 +31,9 @@ with `¶` for `\r\n`.
 | Ctrl+Shift+V | nothing, in this browser |
 
 Edge on Windows hands a page the whole "HTML Format", from `<html>` to `</html>`, with its line ends
-(measured 2026-12-24 on a GitHub runner). A line end after the last `<span>` reached Google Docs as
-one space more at the end, so GSpot writes none between the tags.
+(measured 2026-12-24 on a GitHub runner). GSpot writes none between the tags: the one after the last
+`<span>` is the likely source of the one space more that Google Docs showed after a Replace of several
+lines (not yet measured in Docs itself).
 
 One Ctrl+Z restores the document after one paste. In a table cell the pasted text stays highlighted.
 
