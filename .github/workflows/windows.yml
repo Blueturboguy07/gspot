@@ -272,7 +272,7 @@ jobs:
         working-directory: src-tauri
         run: cargo test --locked
 
-      # The Windows code for Google Docs on a pretend desktop (no Windows needed, about 10 seconds).
+      # The Windows code for Google Docs on a pretend desktop (no Windows needed, about 4 minutes).
       - name: Google Docs on Windows, simulated
         if: ${{ !cancelled() }}
         run: cargo test --locked --manifest-path tests/google-docs/Cargo.toml
