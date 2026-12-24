@@ -26,7 +26,8 @@ document). `¶ ∈ p ∨ ↓ ∈ p` ⇒ the clipboard carries `p` as HTML too: o
 or a cell and text beside the table ∨ (`c` starts with a break ∧ `h` does not). Highlights of several
 paragraphs, headings and list items are not refused. `refused(c,h)` ⇒ the panel shows why and the
 Replace button is disabled before it is pressed. Nothing is pasted when the highlight changed, another
-window is in front, or the document did not take it (Viewing mode).
+window is in front, or the document did not take it (Viewing mode). The highlight changed ⇔ what Ctrl+C
+gives for it changed, so a break at its end that Google Docs adds to a copy by itself is no change.
 
 **GD3. The limit.** `N(c)` = the number of characters of `c`, not counting `\r` (a line break is one
 character) nor the line breaks at the two ends of `c` (Google Docs puts some there itself).
