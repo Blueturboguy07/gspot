@@ -56,3 +56,30 @@ fn t3_the_pieces_join_to_the_text_and_a_cut_at_a_sentence_keeps_its_space_out_of
     assert!(wrong.is_empty(), "{} failures. The smallest:\n{shown:#?}", wrong.len());
     assert!(cuts > 1_000, "the texts must be cut inside paragraphs: {cuts}");
 }
+
+#[test]
+fn t3_the_pieces_of_indented_paragraphs_join_to_the_text() {
+    let mut r = Rng(12);
+    for _ in 0..3_000 {
+        let mut text = String::new();
+        for _ in 0..1 + r.n(4) {
+            text += r.one(&["", "  ", "\t"]);
+            for _ in 0..1 + r.n(6) {
+                text += r.one(&["The tank.", "Oil!", "caf\u{e9} \u{1f600}?", "and so on"]);
+                text += r.one(&[" ", "  ", "\n"]);
+            }
+            text += r.one(&["\n", "\n\n", ""]);
+        }
+        let max = 1 + r.n(60);
+        let joined: String = chunk_paragraphs(&text, max).iter().map(|(p, s)| format!("{p}{s}")).collect();
+        assert_eq!(joined, text, "max {max}");
+    }
+}
+
+/// An indented paragraph that is too long follows a short one. The empty line between them must not
+/// end up inside a piece: the model's rewrite comes back trimmed, and the two paragraphs would join.
+#[test]
+fn t3_an_empty_line_before_a_long_indented_paragraph_stays_out_of_the_pieces() {
+    let pieces = chunk_paragraphs("Hi.\n\n  Aaaa bbbb cccc.", 10);
+    assert!(pieces.iter().all(|(p, _)| p.trim_end() == p), "{pieces:?}");
+}

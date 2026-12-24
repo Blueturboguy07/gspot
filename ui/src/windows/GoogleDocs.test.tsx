@@ -96,9 +96,11 @@ class Desktop {
   private async run(feature: string, args: any): Promise<unknown> {
     // The read that AI Chat asks for: the highlight, the same way as the tools read it.
     if (feature === "highlight") {
-      this.copies.push(this.front.page.highlight);
-      if (!this.front.page.highlight.trim()) throw "GSpot sees no text here. Highlight your text first.";
-      return { original: this.front.page.highlight, used_selection: true };
+      const read = this.front.page.highlight;
+      this.copies.push(read);
+      if (this.hold) await new Promise<void>((done) => this.held.push(done));
+      if (!read.trim()) throw "GSpot sees no text here. Highlight your text first.";
+      return { original: read, used_selection: true };
     }
     if (!TOOLS.includes(feature)) return { phrases: [], words: 0, too_short: true };
     const b = this.front;
@@ -824,5 +826,38 @@ describe("Replace under an answer for Google Docs", () => {
     await press(start);
     expect(replaceButton()!.disabled).toBe(false);
     expect(shown()).toContain(desk.note);
+  });
+});
+
+describe("AI Chat: one press, one read", () => {
+  it("a second press on the attach button while the first still reads attaches the highlight once", async () => {
+    await openPanel(googleDoc(FIRST));
+    await open("AI Chat");
+    desk.hold = true;
+    await press(attach);
+    await press(attach);
+    while (desk.held.length) await answerArrives();
+    expect(desk.copies).toEqual([FIRST]);
+    expect(composer().value).toBe(FIRST);
+  });
+
+  it("the attach button works again, after a read that found nothing and after one that did", async () => {
+    await openPanel(googleDoc(""));
+    await open("AI Chat");
+    await press(attach);
+    desk.front.page.highlight = FIRST;
+    await press(attach);
+    desk.front.page.highlight = SECOND;
+    await press(attach);
+    expect(composer().value).toBe(`${FIRST}\n\n${SECOND}`);
+  });
+
+  it("says in Google Docs that only the highlight is read, and not in Notepad", async () => {
+    const hint = "chat reads only the highlight";
+    await openPanel(googleDoc(FIRST));
+    await open("AI Chat");
+    expect(shown()).toContain(hint);
+    await clickInto(notepad(NOTE));
+    expect(shown()).not.toContain(hint);
   });
 });
