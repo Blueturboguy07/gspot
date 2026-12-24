@@ -6,7 +6,7 @@ Measurements behind these rules: `docs/GOOGLE-DOCS-CLIPBOARD.md`.
 
 A document `D` is a string. A break is `¶` (new paragraph) or `↓` (Shift+Enter, same paragraph).
 The highlight is `D[i,j) = b₀ l₁ b₁ … lₙ bₙ`, where each `lₖ` is a non-blank line and each `bₖ` a
-string of breaks. `c` and `h` are the plain text and HTML that Ctrl+C gives for it, `a` is the
+string of breaks, together with the spaces and tabs of any blank line between them. `c` and `h` are the plain text and HTML that Ctrl+C gives for it, `a` is the
 answer, `m₁ … mₘ` are the non-blank lines of `a`.
 
 **GD1. Exact replace.** For every highlight that is not refused (GD2) and every `a` that differs from it:

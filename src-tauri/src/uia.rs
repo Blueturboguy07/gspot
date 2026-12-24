@@ -1016,6 +1016,30 @@ fn line_breaks(html: &str) -> Vec<String> {
     breaks
 }
 
+/// `breaks` with the spaces that `plain` has on the lines without words: the HTML says which kind
+/// each break is, only the plain text says what stands between two of them.
+fn with_blank_lines(plain: &str, breaks: Vec<String>) -> Vec<String> {
+    // The blank lines before the first line of words, after each one, and after the last.
+    let mut blank = vec![vec![]];
+    for line in plain.split('\n') {
+        match blank.last_mut() {
+            Some(here) if line.trim().is_empty() => here.push(line),
+            _ => blank.push(vec![]),
+        }
+    }
+    let with = |(k, (kinds, blank)): (usize, (String, Vec<&str>))| {
+        let mut blank = blank.into_iter();
+        // Before the first words a blank line starts the highlight; elsewhere a break does.
+        let mut out = String::from(if k == 0 { blank.next().unwrap_or_default() } else { "" });
+        for kind in kinds.chars() {
+            out.push(kind);
+            out.push_str(blank.next().unwrap_or_default());
+        }
+        out
+    };
+    breaks.into_iter().zip(blank).enumerate().map(with).collect()
+}
+
 /// What to paste over `source` (the highlight's plain text, with its `html`) so that only its words
 /// become `answer`: its own line breaks and outer spaces stay. `None` when `answer` is the same text.
 fn replacement(source: &str, html: &str, answer: &str) -> Option<String> {
@@ -1044,6 +1068,7 @@ fn replacement(source: &str, html: &str, answer: &str) -> Option<String> {
             }
         }
     }
+    let breaks = with_blank_lines(&plain, breaks);
     // As many lines as the highlight has: each goes where one of its lines was.
     let new: Vec<&str> = answer.split('\n').filter(filled).collect();
     let body = if new.len() == lines.len() { new.iter().enumerate().map(|(i, line)| format!("{}{line}", if i > 0 { &breaks[i] } else { "" })).collect() } else { answer.clone() };
