@@ -7,9 +7,9 @@ Measurements behind these rules: `docs/GOOGLE-DOCS-CLIPBOARD.md`.
 A document `D` is a string. A break is `¶` (new paragraph) or `↓` (Shift+Enter, same paragraph).
 The highlight is `D[i,j) = b₀ l₁ b₁ … lₙ bₙ`, where each `lₖ` is a non-blank line and each `bₖ` a
 string of breaks, together with the spaces and tabs of any blank line between them. `c` and `h` are the plain text and HTML that Ctrl+C gives for it, `a` is the
-answer, `m₁ … mₘ` are the non-blank lines of `a`, both without the spaces and tabs at the end of a line
-`mₖ`, except where `k ≤ n` and `lₖ` ends in spaces too. `=` between lines of `a` and of the highlight does
-not count spaces at their ends.
+answer, `m₁ … mₘ` are the non-blank lines of `a`, both without the spaces and tabs that `a` has at the end
+of a line, also where the highlight's own line ends in spaces: they cannot be seen. A no-break space is no
+such space and stays. `=` between lines of `a` and of the highlight does not count spaces or tabs at their ends.
 
 **GD1. Exact replace.** For every highlight that is not refused (GD2) and every `a` with `(m₁ … mₘ) ≠ (l₁ … lₙ)`:
 
