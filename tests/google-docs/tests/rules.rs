@@ -828,3 +828,14 @@ fn gd9_css_spacing_is_immaterial_but_the_end_of_a_colored_span_matters() {
         assert_eq!(!out["replace_note"].is_null(), warn, "{rest:?}");
     }
 }
+
+/// The panel asks for the highlight just as the person is in an empty ordinary box: there is nothing
+/// to read, and GSpot says so instead of answering with nothing.
+#[test]
+fn c8_asking_for_the_highlight_in_an_empty_box_says_that_there_is_none() {
+    let _t = turn();
+    new_desk(vec![box_of(2, "")]);
+    let out = start(&look(), "highlight", json!({}));
+    assert!(out.is_err(), "{out:?}");
+    assert!(desk().keys.is_empty() && desk().asked.is_empty());
+}
