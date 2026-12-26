@@ -118,13 +118,12 @@ public static class Hold {
     }
 
     # zz: a suggestion that takes words out.
-    $a = Open-Box 0
-    $a = Wait-Until { (State).alerts | Where-Object { @($_.suggestions).Count -gt 0 -and @($_.suggestions)[0] -eq "" } | Select-Object -First 1 } 10
+    [void](Open-Box 0)
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
-    $r = Probe "/accept" @{ id = $a.id }
+    $r = Probe "/replace" @{ start = 7; end = 14; text = "" }
     $took = $clock.ElapsedMilliseconds
     Start-Sleep -Milliseconds 2000
-    Note "ZZ-REMOVE" "alert $($a | ConvertTo-Json -Compress), all $(@((State).alerts | ForEach-Object { $_.original }) -join '/'), $took ms, result $($r | ConvertTo-Json -Compress), box '$(Box)'"
+    Note "ZZ-REMOVE" "$took ms, result $($r | ConvertTo-Json -Compress), box '$(Box)'"
 
     # 3. Another program keeps the clipboard open while GSpot has to put the picture back: the windows of GSpot go on.
     $a = Open-Box 0
