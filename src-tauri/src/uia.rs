@@ -1401,8 +1401,9 @@ fn ladder(el: &Element, loc: usize, len: usize, replacement: &str, before: &str)
                     set_foreground(el.0.top);
                     sleep(Duration::from_millis(150));
                 }
-                // The old text can have the replacement at `loc` too ("tests" to "test").
-                let landed = || verified(el, loc, replacement).is_some_and(|now| now != live || live == expected);
+                // The old text can have the replacement at `loc` too ("tests" to "test"). Words that only go
+                // away cannot be seen to land: Edge ignores an empty paste.
+                let landed = || replacement.is_empty() || verified(el, loc, replacement).is_some_and(|now| now != live || live == expected);
                 // A paste that GSpot refused stops here: rung 3 writes the whole box, and in a mail or a
                 // chat in the browser that deletes its bold words, links and pictures.
                 paste_text(replacement, &landed)?;

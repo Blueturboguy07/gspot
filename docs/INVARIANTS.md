@@ -74,7 +74,8 @@ rewrite does not touch). A `t` that starts with white space has `p₁ = ∅`.
 Docs or any other box: the clipboard after = the clipboard before (text, formats, pictures, files).
 If GSpot cannot put it back, it does not paste, and it does not write into the box in another way.
 Outside Google Docs, GSpot puts it back when the new text is in the box, at most about 2 seconds after
-the paste: an app that is busy for longer can paste what the person had copied. An empty clipboard (no format, or only OLE's own
+the paste: an app that is busy for longer can paste what the person had copied. When the change only
+takes words out, there is no new text to see, and GSpot puts it back after 200 ms. An empty clipboard (no format, or only OLE's own
 `DataObject` and `Ole Private Data`, as `Clipboard.Clear()` leaves) is saved and put back as empty.
 
 **A5. Outer spaces and breaks** (the panel's Replace). Let the replaced words be `o = x o' y` and the

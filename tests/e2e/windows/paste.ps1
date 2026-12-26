@@ -117,14 +117,6 @@ public static class Hold {
       if ($r.method -eq "paste" -and $now -ceq $want -and -not $x) { Pass $what "$took ms" } else { Fail $what "$took ms, result $($r | ConvertTo-Json -Compress), box '$now', $x" }
     }
 
-    # zz: a suggestion that takes words out.
-    [void](Open-Box 0)
-    $clock = [System.Diagnostics.Stopwatch]::StartNew()
-    $r = Probe "/replace" @{ start = 7; end = 14; text = "" }
-    $took = $clock.ElapsedMilliseconds
-    Start-Sleep -Milliseconds 2000
-    Note "ZZ-REMOVE" "$took ms, result $($r | ConvertTo-Json -Compress), box '$(Box)'"
-
     # 3. Another program keeps the clipboard open while GSpot has to put the picture back: the windows of GSpot go on.
     $a = Open-Box 0
     [void](Probe "/panel" @{ tucked = $false; view = "review" })

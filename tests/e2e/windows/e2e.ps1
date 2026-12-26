@@ -3,7 +3,7 @@
   Windows end-to-end gate for GSpot. Installs the NSIS installer, starts GSpot with
   its debug probe, and drives it against real Windows text fields: Notepad (Win32
   edit control), WordPad (rich edit) when the OS still has it, a text area in
-  Microsoft Edge, and a page in Edge that works like Google Docs (google-docs.ps1). Takes a desktop screenshot at each step.
+  Microsoft Edge, a formatted box in Edge (paste.ps1), and a page in Edge that works like Google Docs (google-docs.ps1). Takes a desktop screenshot at each step.
 
   It types, moves the pointer and clicks, so run it only on a disposable machine
   (a GitHub Actions Windows runner), never on a computer someone is using.
