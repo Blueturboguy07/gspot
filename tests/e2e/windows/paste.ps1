@@ -30,9 +30,10 @@ if ($What -eq "picture") {
 '@)
   # A program that takes the clipboard right after the paste, and keeps it open for 6 seconds. It is C#,
   # because PowerShell takes too long for its first call: GSpot puts the picture back 200 ms after Ctrl+V.
+  # It opens the clipboard for a window, as such programs do: without one, Windows lets GSpot in too.
   [System.IO.File]::WriteAllText("$dir\holder.ps1", @'
 param([string]$What, [string]$Flag)
-Add-Type -TypeDefinition @"
+Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @"
 using System; using System.IO; using System.Runtime.InteropServices; using System.Threading;
 public static class Hold {
   [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
@@ -40,13 +41,14 @@ public static class Hold {
   [DllImport("user32.dll")] static extern bool CloseClipboard();
   [DllImport("user32.dll")] static extern bool IsClipboardFormatAvailable(uint f);
   public static void Run(string flag) {
-    while (!OpenClipboard(IntPtr.Zero)) Thread.Sleep(1);
+    IntPtr window = new System.Windows.Forms.Form().Handle;
+    while (!OpenClipboard(window)) Thread.Sleep(1);
     IsClipboardFormatAvailable(8); CloseClipboard();
     uint n = GetClipboardSequenceNumber();
     File.WriteAllText(flag, "yes");
     while (GetClipboardSequenceNumber() == n) Thread.Sleep(1);
     Thread.Sleep(130);
-    while (!OpenClipboard(IntPtr.Zero)) Thread.Sleep(1);
+    while (!OpenClipboard(window)) Thread.Sleep(1);
     File.WriteAllText(flag + ".held", IsClipboardFormatAvailable(8) ? "too late" : "yes");
     Thread.Sleep(6000);
     CloseClipboard();

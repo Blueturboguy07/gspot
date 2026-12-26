@@ -15,12 +15,14 @@ jobs:
   short:
     strategy:
       fail-fast: false
-      matrix: { os: [windows-2022, windows-2025] }
+      matrix: { os: [windows-2022, windows-2025], from: ['51890736957 pr-installer', '51897663184 new-installer'] }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - run: gh run download $env:FROM_RUN -R ${{ github.repository }} -n pr-installer -D dist
+      - run: |
+          $id, $name = "${{ matrix.from }}" -split " "
+          gh run download $id -R ${{ github.repository }} -n $name -D dist
       - shell: powershell
         timeout-minutes: 25
         run: powershell -ExecutionPolicy Bypass -File tests/e2e/windows/zz-paste.ps1 -Installer (Get-ChildItem dist/*-setup.exe).FullName -Out out
