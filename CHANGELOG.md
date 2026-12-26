@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.10 (2026-12-25)
+
+GSpot works in Google Docs on Windows.
+
+- Windows: highlight your text in a Google Doc, then press a tool (Paraphraser, Humanizer, Translate, Explain It, Tone Detector, Reader Reactions, AI Detector or Plagiarism). GSpot reads the highlight, and Replace puts the answer over it. Underlines while you type do not work in the document yet.
+- Windows: Accept keeps bold words, links and pictures in a mail or a chat in the browser. Before, a copied mail attachment or a busy page could make GSpot write the whole box again as plain text.
+- Windows: a picture or a file that you copied stays on your clipboard after Accept, also when the page is busy.
+- Windows: the GSpot panel answers while Accept waits for another program.
+- An answer goes only to the text that it was made for.
+
 ## 0.2.9 (2026-12-12)
 
 Mac: GSpot moves itself to Applications, so it can update itself.
