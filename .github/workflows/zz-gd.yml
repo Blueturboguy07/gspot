@@ -12,23 +12,37 @@ env:
   # The installer built from 95478aa, the code of pull request 5.
   FROM_RUN: '51890736957'
 jobs:
-  measure:
-    runs-on: windows-2025
-    timeout-minutes: 25
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - run: gh run download $env:FROM_RUN -R ${{ github.repository }} -n pr-installer -D dist
-      - shell: powershell
-        timeout-minutes: 15
-        run: powershell -ExecutionPolicy Bypass -File tests/e2e/windows/zz-measure.ps1 -Installer (Get-ChildItem dist/*-setup.exe).FullName -Out out
+      - shell: bash
+        run: rustup toolchain install 1.97.1 --profile minimal --no-self-update && rustup default 1.97.1
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm install -g pnpm@12.8.1
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri, cache-on-failure: true }
+      - run: pnpm --dir ui install --frozen-lockfile
+      - run: pnpm --dir ui run build
+      - name: Build the installer
+        working-directory: src-tauri
+        shell: pwsh
+        run: |
+          '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content "$env:RUNNER_TEMP\c.json"
+          & ..\ui\node_modules\.bin\tauri.cmd build --bundles nsis --config "$env:RUNNER_TEMP\c.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: out-measure, path: out/, retention-days: 3 }
-  e2e:
-    strategy:
-      fail-fast: false
-      matrix: { os: [windows-2022, windows-2025] }
-    runs-on: ${{ matrix.os }}
+        with: { name: new-installer, path: src-tauri/target/release/bundle/nsis/*-setup.exe, retention-days: 3 }
+  rules:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked --manifest-path tests/google-docs/Cargo.toml
+  before:
+    runs-on: windows-2025
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -38,4 +52,21 @@ jobs:
         run: powershell -ExecutionPolicy Bypass -File tests/e2e/windows/e2e.ps1 -Installer (Get-ChildItem dist/*-setup.exe).FullName -Out out
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: "out-${{ matrix.os }}", path: out/, retention-days: 3 }
+        with: { name: out-before, path: out/, retention-days: 3 }
+  after:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix: { os: [windows-2022, windows-2025], script: [e2e, zz-measure] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: new-installer, path: dist }
+      - shell: powershell
+        timeout-minutes: 25
+        run: powershell -ExecutionPolicy Bypass -File tests/e2e/windows/${{ matrix.script }}.ps1 -Installer (Get-ChildItem dist/*-setup.exe).FullName -Out out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "after-${{ matrix.script }}-${{ matrix.os }}", path: out/, retention-days: 3 }

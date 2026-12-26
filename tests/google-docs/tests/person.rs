@@ -873,8 +873,9 @@ fn the_typing_box_of_google_docs_is_never_the_document() {
         assert_eq!(Watcher::new().reads(0, answer), Some(String::new()), "the box answered {answer:?}");
         assert_eq!(desk().keys, [], "looking at a box presses nothing");
     }
-    // Notepad, Google Sheets and a page that only names Docs are read as they are.
-    for above in [vec!["", ""], vec!["https://docs.google.com/spreadsheets/d/1/edit"], vec!["https://example.com/?q=https://docs.google.com/document/d/1"]] {
+    // Notepad, an ordinary box in the page of a document (Find, a comment), Google Sheets and a page that
+    // only names Docs are read as they are.
+    for above in [vec!["", ""], vec!["", "", "https://docs.google.com/document/d/1/edit?tab=t.0"], vec!["https://docs.google.com/spreadsheets/d/1/edit"], vec!["https://example.com/?q=https://docs.google.com/document/d/1"]] {
         new_desk(vec![page(2, Kind::Plain, &above, NOTE)]);
         assert_eq!(Watcher::new().reads(0, "Document content"), Some("Document content".into()), "{above:?}");
         assert_eq!(Watcher::new().reads(0, NOTE), Some(NOTE.into()), "{above:?}");

@@ -539,7 +539,13 @@ pub mod win {
         }
     }
     pub const UIA_ValuePatternId: i32 = 10002;
+    pub const UIA_DocumentControlTypeId: i32 = 50030;
     impl Node {
+        /// A page and a frame are documents, and they are what answers an address.
+        pub unsafe fn CurrentControlType(&self) -> Result<i32, String> {
+            let value = unsafe { self.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) };
+            Ok(if value.is_ok() { UIA_DocumentControlTypeId } else { 50026 })
+        }
         pub unsafe fn GetCurrentPatternAs<T: From<IUIAutomationValuePattern>>(&self, _id: i32) -> Result<T, String> {
             let d = desk();
             match self.1.checked_sub(1).and_then(|i| d.pages[self.0].above.get(i)) {
@@ -653,7 +659,7 @@ pub mod uia {
 
     /// GSpot's paste over the selection of an ordinary box.
     pub fn paste_in_a_box(text: &str) -> Result<()> {
-        paste_text(text)
+        paste_text(text, &|| true)
     }
 
     impl Watcher {

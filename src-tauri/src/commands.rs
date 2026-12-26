@@ -426,8 +426,13 @@ pub fn get_state(state: State<'_, Shared>) -> Value {
     })
 }
 
-#[tauri::command]
+// The paste can wait seconds for another program: on Windows, not on the thread that draws the windows.
+#[cfg_attr(windows, tauri::command(async))]
+#[cfg_attr(not(windows), tauri::command)]
 pub fn accept_alert(app: AppHandle, state: State<'_, Shared>, id: String, suggestion: Option<usize>) -> Result<crate::apply::ApplyResult, String> {
+    // One after the other, as on that thread: the next Accept looks for its words after this change.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     accept_alert_inner(&app, &state, &id, suggestion.unwrap_or(0))
 }
 

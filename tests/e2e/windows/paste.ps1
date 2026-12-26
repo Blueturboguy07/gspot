@@ -8,8 +8,8 @@ function Test-Pastes([string]$Edge) {
   Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
   New-Item -ItemType Directory -Force $dir | Out-Null
   $helpers = @()
-  $was = 'BOX I will <b>really</b> recieve the files, see <a href="https://example.com/">this page</a>.'
-  $want = $was.Replace("recieve", "receive")
+  $was = 'BOX I will <b>really</b> recieve the files, see <a href="https://example.com/">this page</a>. PASTED nothing'
+  $want = $was.Replace("recieve", "receive").Replace("PASTED nothing", "PASTED text/plain")
   if (-not ("E2e.Ask" -as [type])) {
     Add-Type -Namespace E2e -Name Ask -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr h, uint m, UIntPtr w, IntPtr l, uint flags, uint ms, out UIntPtr result);'
   }
@@ -101,6 +101,15 @@ while (-not [E2e.Hold]::OpenClipboard([IntPtr]::Zero)) { [System.Threading.Threa
       if ($r.method -eq "paste" -and $now -ceq $want -and -not $x) { Pass $what "$took ms" } else { Fail $what "$took ms, result $($r | ConvertTo-Json -Compress), box '$now', $x" }
     }
 
+    # zz: a suggestion that takes words out.
+    $a = Open-Box 0
+    $a = Wait-Until { Alert-By "really " } 10
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    $r = Probe "/accept" @{ id = $a.id }
+    $took = $clock.ElapsedMilliseconds
+    Start-Sleep -Milliseconds 2000
+    Note "ZZ-REMOVE" "alert $([bool]$a), $took ms, result $($r | ConvertTo-Json -Compress), box '$(Box)'"
+
     # 3. Another program keeps the clipboard open while GSpot has to put the picture back: the windows of GSpot go on.
     $a = Open-Box 0
     [void](Probe "/panel" @{ tucked = $false; view = "review" })
@@ -109,7 +118,10 @@ while (-not [E2e.Hold]::OpenClipboard([IntPtr]::Zero)) { [System.Threading.Threa
     $helpers += Start-Helper "person.ps1" "picture"
     $holder = Start-Helper "holder.ps1" "hold"
     $helpers += $holder
-    $panel = $UIA::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children, (New-Object System.Windows.Automation.PropertyCondition($UIA::ProcessIdProperty, $app.Id))).Current.NativeWindowHandle
+    # The window that has the button.
+    $panel = $btn
+    while ([System.Windows.Automation.TreeWalker]::RawViewWalker.GetParent($panel) -ne $UIA::RootElement) { $panel = [System.Windows.Automation.TreeWalker]::RawViewWalker.GetParent($panel) }
+    $title = $panel.Current.Name; $panel = $panel.Current.NativeWindowHandle
     Click-Element $btn
     $held = Wait-Until { Test-Path "$($holder.Flag).held" } 10
     Start-Sleep -Milliseconds 1000
@@ -118,7 +130,7 @@ while (-not [E2e.Hold]::OpenClipboard([IntPtr]::Zero)) { [System.Threading.Threa
     $answers = [E2e.Ask]::SendMessageTimeout([IntPtr]$panel, 0, [UIntPtr]::Zero, [IntPtr]::Zero, 0, 2000, [ref]$reply) -ne [IntPtr]::Zero
     $took = $clock.ElapsedMilliseconds
     $during = -not (Test-Path "$($holder.Flag).free")
-    if ($held -and $during -and $answers) { Pass "the panel answers while another program keeps the clipboard open during Accept" "$took ms" } else { Fail "the panel answers while another program keeps the clipboard open during Accept" "answered $answers after $took ms, clipboard held $([bool]$held), still held after that $during" }
+    if ($held -and $during -and $answers) { Pass "the panel answers while another program keeps the clipboard open during Accept" "$took ms, window '$title'" } else { Fail "the panel answers while another program keeps the clipboard open during Accept" "answered $answers after $took ms, window '$title', clipboard held $([bool]$held), still held after that $during" }
     [void](Wait-Until { Test-Path "$($holder.Flag).free" } 15)
     Start-Sleep -Milliseconds 1500
     $now = Box; $x = Copied-Difference "picture"

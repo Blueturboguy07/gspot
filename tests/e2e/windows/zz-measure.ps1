@@ -86,6 +86,7 @@ function Keys([byte]$mod, [byte]$vk) {
   [W]::keybd_event($vk, 0, 2, [UIntPtr]::Zero); [W]::keybd_event($mod, 0, 2, [UIntPtr]::Zero)
   Start-Sleep -Seconds 3
 }
+Person-Copies
 [void](Open-Edge "https://docs.google.com/document/d/195j9eDD3ccgjQRttHhJPymLJUCOUjs-jmwTrekvdjFE/edit" 15)
 [W]::Click(1030, 520)
 Start-Sleep -Seconds 2
@@ -101,11 +102,14 @@ Start-Sleep -Seconds 1
 [W]::Click(1030, 520)
 Start-Sleep -Seconds 2
 Say-Chain "document-again"
-Keys 0x12 0xBF
+if ($false) {
 [System.Windows.Forms.SendKeys]::SendWait("I will recieve teh files")
 Start-Sleep -Seconds 4
 Say-Chain "menu-search"
-Shot "m3-menu-search"
+}
+Keys 0x11 0x41
+$r = Probe "/feature" @{ name = "paraphrase"; args = @{ style = "Simple" } }
+Say "highlight/paraphrase" @{ error = $r.error; original = (Cut $r.original); model_got = (Cut (Heard)); clipboard = (Clip-State) }
 Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
 Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Stop-Job $fake, $model -ErrorAction SilentlyContinue

@@ -436,12 +436,15 @@ impl Watcher {
         }
     }
 
-    /// Is this text box in a Google Docs document? Chrome, Edge and the other Chromium browsers, and
+    /// Is this the typing box of a Google Docs document? Chrome, Edge and the other Chromium browsers, and
     /// Firefox, answer the page address as the value of the page element, whatever the language. The
-    /// typing box of Docs sits in a frame without an address, so the nearest web address above it counts.
+    /// typing box of Docs sits in a frame without a web address, so the nearest web address above it
+    /// counts. An ordinary box is in the page itself: no page element of a frame between it and that
+    /// address (measured with the Find box of Docs, in Edge, December 2026).
     fn in_google_docs(&self, el: &Element) -> bool {
         let Some(walker) = self.auto.as_ref().and_then(|a| unsafe { a.RawViewWalker() }.ok()) else { return false };
         let mut at = el.0.el.clone();
+        let mut in_frame = false;
         for _ in 0..100 {
             let Ok(parent) = (unsafe { walker.GetParentElement(&at) }) else { return false };
             at = parent;
@@ -449,8 +452,9 @@ impl Watcher {
             let address = value.map(|v| v.to_string()).unwrap_or_default();
             if address.starts_with("https://") || address.starts_with("http://") {
                 let page = address.split(['?', '#']).next().unwrap_or_default();
-                return page.strip_prefix("https://docs.google.com/").is_some_and(|path| path.split('/').any(|part| part == "document"));
+                return in_frame && page.strip_prefix("https://docs.google.com/").is_some_and(|path| path.split('/').any(|part| part == "document"));
             }
+            in_frame |= unsafe { at.CurrentControlType() }.is_ok_and(|ct| ct == UIA_DocumentControlTypeId);
         }
         false
     }
@@ -482,7 +486,7 @@ struct Inner {
     mode: AtomicU8,
     /// The last text read, for turning UTF-16 offsets into provider units.
     last_text: Mutex<String>,
-    /// The box is in a Google Docs document: what it reads as is never the page.
+    /// The typing box of a Google Docs document: what it reads as is never the page.
     google_docs: AtomicBool,
 }
 
@@ -600,7 +604,7 @@ impl Element {
 pub fn text(el: &Element) -> Option<String> {
     // Google Docs draws its text. Its typing box answers its label ("Document content") or what was
     // copied last: a tool would work on text that is not there, and Replace would write into the box
-    // and report success. So a Docs page is read only through the highlight.
+    // and report success. So the document is read only through the highlight.
     if el.0.google_docs.load(Ordering::Relaxed) {
         return Some(String::new());
     }
@@ -797,8 +801,10 @@ fn press_ctrl(vk: VIRTUAL_KEY) {
     unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
 }
 
-/// Paste over the selection. What the person had copied, also a picture or a file, is put back.
-fn paste_text(text: &str) -> Result<()> {
+/// Paste over the selection. What the person had copied, also a picture or a file, is put back when
+/// `landed` says that the text is in the box: a busy app reads the clipboard late, and would paste the
+/// picture. An error means that no key was pressed.
+fn paste_text(text: &str, landed: &dyn Fn() -> bool) -> Result<()> {
     let mut saved = SavedClipboard::take().ok_or_else(|| anyhow!(WOULD_LOSE))?;
     {
         let _open = open_clipboard().ok_or_else(|| anyhow!("Another program is using the clipboard. Try again."))?;
@@ -807,8 +813,14 @@ fn paste_text(text: &str) -> Result<()> {
     }
     sleep(Duration::from_millis(60));
     press_ctrl(VK_V);
+    let asked = Instant::now();
     sleep(Duration::from_millis(200));
-    saved.put_back();
+    while !landed() && asked.elapsed() < Duration::from_secs(2) {
+        sleep(Duration::from_millis(80));
+    }
+    if !saved.put_back() {
+        log::warn!("what the person had copied was not put back after a paste");
+    }
     Ok(())
 }
 
@@ -1283,14 +1295,15 @@ fn copy_and_swap(ready: &dyn Fn() -> bool, swap: Option<(String, String)>) -> Re
     }
 }
 
+/// Two pastes or copies at once would save and put back each other's clipboard.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
 /// The highlighted text of a Google Docs page, which draws its text, read with Ctrl+C; empty when
 /// nothing is highlighted, `None` when the box is not in Google Docs (there Ctrl+C can mean "stop").
 /// With the text comes what Replace would lose (`Ok`) or why it would refuse (`Err`).
 /// With `swap` = (text that the answer is for, answer) it then pastes the answer over the highlight,
 /// but only while the highlight is still that text. Only for a tool or Replace that the person pressed.
 pub fn highlighted(el: &Element, swap: Option<(String, String)>) -> Result<Option<Highlight>> {
-    // Two at once would save and put back each other's clipboard.
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let el = el.clone();
     std::thread::Builder::new()
         .name("highlighted".into())
@@ -1342,6 +1355,7 @@ pub fn replace_range(el: &Element, _pid: i32, loc: usize, len: usize, replacemen
     std::thread::Builder::new()
         .name("replace".into())
         .spawn(move || {
+            let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
             com_init();
             ladder(&el, loc, len, &replacement, &before)
         })?
@@ -1379,7 +1393,6 @@ fn ladder(el: &Element, loc: usize, len: usize, replacement: &str, before: &str)
 
     // Rung 2: select the range through UI Automation, bring the window to the
     // front and paste (what Grammarly calls "hybrid replacements").
-    let mut why_not = None;
     if let Some(r) = el.range_utf16(&live, loc, len) {
         if unsafe { r.Select() }.is_ok() {
             sleep(Duration::from_millis(50));
@@ -1388,18 +1401,17 @@ fn ladder(el: &Element, loc: usize, len: usize, replacement: &str, before: &str)
                     set_foreground(el.0.top);
                     sleep(Duration::from_millis(150));
                 }
-                let pasted = paste_text(replacement).map_err(|e| why_not = Some(e));
-                if pasted.is_ok() {
-                    for _ in 0..6 {
-                        sleep(Duration::from_millis(80));
-                        if let Some(new_text) = verified(el, loc, replacement) {
-                            return Ok(ApplyResult { method: Method::Paste, new_text });
-                        }
-                    }
-                    if let Some(now) = text(el) {
-                        if now == expected {
-                            return Ok(ApplyResult { method: Method::Paste, new_text: now });
-                        }
+                // The old text can have the replacement at `loc` too ("tests" to "test").
+                let landed = || verified(el, loc, replacement).is_some_and(|now| now != live || live == expected);
+                // A paste that GSpot refused stops here: rung 3 writes the whole box, and in a mail or a
+                // chat in the browser that deletes its bold words, links and pictures.
+                paste_text(replacement, &landed)?;
+                if let Some(new_text) = verified(el, loc, replacement) {
+                    return Ok(ApplyResult { method: Method::Paste, new_text });
+                }
+                if let Some(now) = text(el) {
+                    if now == expected {
+                        return Ok(ApplyResult { method: Method::Paste, new_text: now });
                     }
                 }
             }
@@ -1416,7 +1428,7 @@ fn ladder(el: &Element, loc: usize, len: usize, replacement: &str, before: &str)
             }
         }
     }
-    Err(why_not.unwrap_or_else(|| anyhow!("This app did not accept the replacement. Try editing it directly.")))
+    Err(anyhow!("This app did not accept the replacement. Try editing it directly."))
 }
 
 #[cfg(test)]
