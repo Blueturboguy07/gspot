@@ -1,0 +1,41 @@
+name: zz-gd
+on:
+  push:
+    branches: [google-docs-windows]
+permissions:
+  contents: read
+  actions: read
+env:
+  DO_NOT_TRACK: '1'
+  PUBLIK_NO_AUTO_UPDATE: '1'
+  GH_TOKEN: ${{ github.token }}
+  # The installer built from 95478aa, the code of pull request 5.
+  FROM_RUN: '51890736957'
+jobs:
+  measure:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: gh run download $env:FROM_RUN -R ${{ github.repository }} -n pr-installer -D dist
+      - shell: powershell
+        timeout-minutes: 15
+        run: powershell -ExecutionPolicy Bypass -File tests/e2e/windows/zz-measure.ps1 -Installer (Get-ChildItem dist/*-setup.exe).FullName -Out out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: out-measure, path: out/, retention-days: 3 }
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix: { os: [windows-2022, windows-2025] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: gh run download $env:FROM_RUN -R ${{ github.repository }} -n pr-installer -D dist
+      - shell: powershell
+        timeout-minutes: 25
+        run: powershell -ExecutionPolicy Bypass -File tests/e2e/windows/e2e.ps1 -Installer (Get-ChildItem dist/*-setup.exe).FullName -Out out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "out-${{ matrix.os }}", path: out/, retention-days: 3 }

@@ -222,6 +222,13 @@ if ($Busy) { [E2e.Kernel]::Sleep(600000) }
     Pass "Google Docs page connects, and reads as empty" "role $((State).doc.role)"
     Person-Copies
 
+    # An ordinary box of the same page (a comment, the title, Find) is read as on any other page.
+    [W]::Click(900, 560)
+    $box = Wait-Until { $s = State; if ($s.doc.text -like "I will recieve teh files*" -and @($s.alerts).Count -ge 2) { return $s } } 15
+    if ($box) { Pass "Google Docs: an ordinary box of the page is read and checked" "$(@($box.alerts).Count) alerts" } else { $s = State; Fail "Google Docs: an ordinary box of the page is read and checked" "doc=$($s.doc | ConvertTo-Json -Compress -Depth 3)"; Shot "fail-docs-box" }
+    [W]::Click(900, 320)
+    if (-not (Wait-Until { $s = State; $s.doc.active -and $s.doc.text -eq "" -and (Docs-Page $dir).focused } 15)) { Fail "Google Docs: back in the document, it reads as empty" "doc=$((State).doc | ConvertTo-Json -Compress -Depth 3)" }
+
     # GSpot does nothing by itself: every page of the panel is opened, with a highlight on the page.
     [void](Docs-Show $dir $story $river)
     $c0 = (Docs-Page $dir).copies

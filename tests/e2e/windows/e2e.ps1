@@ -601,6 +601,10 @@ try {
     } else { Fail "Edge opens" "no window" }
   } else { Fail "Edge" "not installed" }
 
+  # --- 6a. Accept in a formatted box in Edge, with a picture or a mail attachment copied ----
+  . (Join-Path $PSScriptRoot "paste.ps1")
+  if ($edge) { Test-Pastes $edge }
+
   # --- 6b. Google Docs: a page in Edge that draws its text and copies like Google Docs --------
   . (Join-Path $PSScriptRoot "google-docs.ps1")
   if ($edge) { Test-GoogleDocs $edge }

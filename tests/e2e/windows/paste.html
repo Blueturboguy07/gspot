@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>GSpot test</title>
+<!-- A formatted box, as in a mail. The window title tells what is in it. "#600": the page is busy for
+     600 ms when Ctrl+V arrives, so it reads the clipboard only after that. -->
+<body style="font: 18px sans-serif; margin: 24px">
+<div id="box" contenteditable="true" role="textbox" aria-multiline="true" style="height: 260px">I will <b>really</b> recieve the files, see <a href="https://example.com/">this page</a>.</div>
+<script>
+  const box = document.getElementById("box");
+  const tell = () => { document.title = "BOX " + box.innerHTML.replace(/src="[^"]*"/g, "src"); };
+  new MutationObserver(tell).observe(box, { subtree: true, childList: true, characterData: true });
+  box.addEventListener("keydown", (e) => {
+    if (!e.ctrlKey || e.key.toLowerCase() !== "v") return;
+    const end = performance.now() + Number(location.hash.slice(1));
+    while (performance.now() < end) { /* busy */ }
+  });
+  box.focus();
+  tell();
+</script>
