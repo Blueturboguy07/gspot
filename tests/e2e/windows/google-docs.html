@@ -1,0 +1,89 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>GSpot test document</title>
+<!-- A page that works like Google Docs for a program that looks at it from outside: the text is drawn on a
+     canvas, the keys go to an empty typing box in a frame without an address, Ctrl+C puts the highlight on
+     the clipboard (and nothing when nothing is highlighted), and Ctrl+V writes over the highlight.
+     google-docs.ps1 says what is on the page (GET /do) and reads what became of it (POST /seen). -->
+<style>
+  body { margin: 0; background: #f8f9fa; font: 18px Arial, sans-serif; }
+  canvas { display: block; margin: 16px auto; background: #fff; box-shadow: 0 0 3px #999; }
+  iframe { position: absolute; left: 60px; top: 60px; width: 2px; height: 20px; border: 0; }
+</style>
+<canvas id="page" width="820" height="420"></canvas>
+<!-- An ordinary box of the page itself, as Docs has for comments, the title and Find. -->
+<textarea style="display: block; margin: auto; width: 800px; height: 60px">I will recieve teh files tomorow.</textarea>
+<script>
+  const page = document.getElementById("page");
+  const doc = { id: 0, text: "", from: 0, to: 0, viewOnly: false, copies: 0, pastes: 0, otherKeys: 0 };
+
+  const frame = document.body.appendChild(document.createElement("iframe"));
+  frame.title = "Typing box";
+  const box = frame.contentDocument.body.appendChild(frame.contentDocument.createElement("div"));
+  box.contentEditable = "true";
+  box.setAttribute("role", "textbox");
+  box.setAttribute("aria-label", "Document content");
+  box.setAttribute("aria-multiline", "true");
+  box.textContent = "\u200B";
+  const focusBox = () => { frame.contentWindow.focus(); box.focus(); };
+
+  function draw() {
+    const c = page.getContext("2d");
+    c.clearRect(0, 0, page.width, page.height);
+    c.font = "18px Arial";
+    let at = 0;
+    doc.text.split("\n").slice(0, 16).forEach((line, i) => {
+      const y = 40 + i * 24;
+      const a = Math.max(doc.from, at), b = Math.min(doc.to, at + line.length);
+      if (b > a) {
+        c.fillStyle = "#b3d4fc";
+        c.fillRect(40 + c.measureText(line.slice(0, a - at)).width, y - 17, c.measureText(line.slice(a - at, b - at)).width, 23);
+      }
+      c.fillStyle = "#202124";
+      c.fillText(line.slice(0, 200), 40, y);
+      at += line.length + 1;
+    });
+  }
+  function changed() {
+    draw();
+    return fetch("/seen", { method: "POST", body: JSON.stringify({ ...doc, focused: document.hasFocus() && document.activeElement === frame }) }).catch(() => {});
+  }
+
+  // Google Docs handles the keys itself: the typing box stays empty.
+  frame.contentDocument.addEventListener("keydown", (e) => {
+    const k = e.key.toLowerCase();
+    if (e.ctrlKey && k === "c") { doc.copies++; changed(); }
+    else if (e.ctrlKey && k === "v") { doc.pastes++; changed(); }
+    else if (k !== "control" && k !== "alt") { doc.otherKeys++; e.preventDefault(); changed(); }
+  });
+  frame.contentDocument.addEventListener("copy", (e) => {
+    if (doc.from === doc.to) return;
+    e.clipboardData.setData("text/plain", doc.text.slice(doc.from, doc.to));
+    e.clipboardData.setData("text/html", "<p>" + doc.text.slice(doc.from, doc.to).replace(/[&<]/g, (c) => (c === "&" ? "&amp;" : "&lt;")).replace(/\n/g, "<br>") + "</p>");
+    e.preventDefault();
+  });
+  frame.contentDocument.addEventListener("paste", (e) => {
+    e.preventDefault();
+    if (doc.viewOnly) return;
+    const text = e.clipboardData.getData("text/plain").replace(/\r\n/g, "\n");
+    doc.text = doc.text.slice(0, doc.from) + text + doc.text.slice(doc.to);
+    doc.from = doc.to = doc.from + text.length;
+    changed();
+  });
+  page.addEventListener("mousedown", (e) => { e.preventDefault(); focusBox(); changed(); });
+
+  async function next() {
+    try {
+      const d = await (await fetch("/do")).json();
+      if (d.id && d.id !== doc.id) {
+        const at = d.highlight ? d.text.indexOf(d.highlight) : 0;
+        Object.assign(doc, { id: d.id, text: d.text, from: at, to: at + d.highlight.length, viewOnly: d.viewOnly });
+      }
+      await changed();
+    } catch { /* the test has not said anything yet */ }
+    setTimeout(next, 200);
+  }
+  focusBox();
+  changed();
+  next();
+</script>

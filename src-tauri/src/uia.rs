@@ -18,14 +18,16 @@ use crate::textmap::{provider_units, slice_utf16, splice_utf16};
 use anyhow::{anyhow, Result};
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use clipboard_win::{formats::{CF_BITMAP, CF_DIB, CF_ENHMETAFILE, CF_GDIOBJLAST, CF_HDROP, CF_LOCALE, CF_METAFILEPICT, CF_OWNERDISPLAY, CF_PALETTE, CF_UNICODETEXT}, raw};
 use windows::core::{Interface, BSTR, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::System::DataExchange::SetClipboardData;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::Graphics::Gdi::{ClientToScreen, CombineRgn, CreateRectRgn, DeleteObject, MonitorFromPoint, SetWindowRgn, MONITOR_DEFAULTTONEAREST, RGN_OR};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, CombineRgn, CopyEnhMetaFileW, CreateRectRgn, DeleteEnhMetaFile, DeleteObject, MonitorFromPoint, SetWindowRgn, HENHMETAFILE, MONITOR_DEFAULTTONEAREST, RGN_OR};
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, SAFEARRAY};
 use windows::Win32::System::Ole::{SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound, SafeArrayUnaccessData};
@@ -36,7 +38,7 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_SETSEL};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_RBUTTON, VK_V};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LBUTTON, VK_RBUTTON, VK_V};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetAncestor, GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetWindowRect, GetWindowThreadProcessId, SendMessageTimeoutW, SetCursorPos, SetForegroundWindow, SetWindowsHookExW, TranslateMessage, GA_ROOT, GUITHREADINFO, MSG, SMTO_ABORTIFHUNG, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_RBUTTONDOWN,
 };
@@ -426,11 +428,35 @@ impl Watcher {
             };
             let class = class_name(hwnd_of(native));
             log::info!("focused field: pid {pid}, class {class:?}, role {role}, text pattern {}, value pattern {}", tp.is_some(), vp.is_some());
-            let inner = Inner { el, tp, vp, pid, runtime_id, native, top, class, mode: AtomicU8::new(MODE_UNKNOWN), last_text: Mutex::new(String::new()) };
+            let inner = Inner { el, tp, vp, pid, runtime_id, native, top, class, mode: AtomicU8::new(MODE_UNKNOWN), last_text: Mutex::new(String::new()), google_docs: AtomicBool::new(false) };
             let found = (Element(Arc::new(inner)), role.to_string());
+            found.0 .0.google_docs.store(self.in_google_docs(&found.0), Ordering::Relaxed);
             *self.last.borrow_mut() = Some(found.clone());
             Some(found)
         }
+    }
+
+    /// Is this the typing box of a Google Docs document? Chrome, Edge and the other Chromium browsers, and
+    /// Firefox, answer the page address as the value of the page element, whatever the language. The
+    /// typing box of Docs sits in a frame without a web address, so the nearest web address above it
+    /// counts. An ordinary box is in the page itself: no page element of a frame between it and that
+    /// address (measured with the Find box of Docs, in Edge, December 2026).
+    fn in_google_docs(&self, el: &Element) -> bool {
+        let Some(walker) = self.auto.as_ref().and_then(|a| unsafe { a.RawViewWalker() }.ok()) else { return false };
+        let mut at = el.0.el.clone();
+        let mut in_frame = false;
+        for _ in 0..100 {
+            let Ok(parent) = (unsafe { walker.GetParentElement(&at) }) else { return false };
+            at = parent;
+            let value = unsafe { at.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).and_then(|v| v.CurrentValue()) };
+            let address = value.map(|v| v.to_string()).unwrap_or_default();
+            if address.starts_with("https://") || address.starts_with("http://") {
+                let page = address.split(['?', '#']).next().unwrap_or_default();
+                return in_frame && page.strip_prefix("https://docs.google.com/").is_some_and(|path| path.split('/').any(|part| part == "document"));
+            }
+            in_frame |= unsafe { at.CurrentControlType() }.is_ok_and(|ct| ct == UIA_DocumentControlTypeId);
+        }
+        false
     }
 }
 
@@ -460,6 +486,8 @@ struct Inner {
     mode: AtomicU8,
     /// The last text read, for turning UTF-16 offsets into provider units.
     last_text: Mutex<String>,
+    /// The typing box of a Google Docs document: what it reads as is never the page.
+    google_docs: AtomicBool,
 }
 
 /// A focused text element in another app.
@@ -574,10 +602,18 @@ impl Element {
 
 /// The whole text of the field.
 pub fn text(el: &Element) -> Option<String> {
+    // Google Docs draws its text. Its typing box answers its label ("Document content") or what was
+    // copied last: a tool would work on text that is not there, and Replace would write into the box
+    // and report success. So the document is read only through the highlight.
+    if el.0.google_docs.load(Ordering::Relaxed) {
+        return Some(String::new());
+    }
     let t = match el.doc_range() {
         Some(doc) => unsafe { doc.GetText(-1).ok()?.to_string() },
         None => unsafe { el.0.vp.as_ref()?.CurrentValue().ok()?.to_string() },
     };
+    // The empty typing box of a page that draws its text (Google Docs) can answer placeholder characters.
+    let t = if t.chars().all(|c| c.is_whitespace() || matches!(c, '\u{200B}' | '\u{FFFC}')) { String::new() } else { t };
     el.detect_mode(&t);
     *el.0.last_text.lock().unwrap() = t.clone();
     Some(t)
@@ -760,19 +796,556 @@ fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
     }
 }
 
-fn paste_text(text: &str) -> Result<()> {
-    use arboard::Clipboard;
-    let mut cb = Clipboard::new()?;
-    let saved = cb.get_text().ok();
-    cb.set_text(text.to_string())?;
-    sleep(Duration::from_millis(60));
-    let inputs = [key(VK_CONTROL, false), key(VK_V, false), key(VK_V, true), key(VK_CONTROL, true)];
+fn press_ctrl(vk: VIRTUAL_KEY) {
+    let inputs = [key(VK_CONTROL, false), key(vk, false), key(vk, true), key(VK_CONTROL, true)];
     unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+}
+
+/// Paste over the selection. What the person had copied, also a picture or a file, is put back when
+/// `landed` says that the text is in the box: a busy app reads the clipboard late, and would paste the
+/// picture. An error means that no key was pressed.
+fn paste_text(text: &str, landed: &dyn Fn() -> bool) -> Result<()> {
+    let mut saved = SavedClipboard::take().ok_or_else(|| anyhow!(WOULD_LOSE))?;
+    {
+        let _open = open_clipboard().ok_or_else(|| anyhow!("Another program is using the clipboard. Try again."))?;
+        raw::set_string(text).map_err(|e| anyhow!("GSpot could not use the clipboard: {e}"))?;
+        keep_out_of_history();
+    }
+    sleep(Duration::from_millis(60));
+    press_ctrl(VK_V);
+    let asked = Instant::now();
     sleep(Duration::from_millis(200));
-    if let Some(prev) = saved {
-        let _ = cb.set_text(prev);
+    while !landed() && asked.elapsed() < Duration::from_secs(2) {
+        sleep(Duration::from_millis(80));
+    }
+    if !saved.put_back() {
+        log::warn!("what the person had copied was not put back after a paste");
     }
     Ok(())
+}
+
+fn open_clipboard() -> Option<clipboard_win::Clipboard> {
+    (0..20).find_map(|_| {
+        clipboard_win::Clipboard::new().ok().or_else(|| {
+            sleep(Duration::from_millis(10));
+            None
+        })
+    })
+}
+
+/// Open the clipboard also when another program keeps it for long (at least 20 seconds).
+fn open_busy_clipboard() -> Option<clipboard_win::Clipboard> {
+    (0..100).find_map(|_| open_clipboard())
+}
+
+/// Keep what is on the clipboard out of the Windows clipboard history and off the person's other
+/// devices: Microsoft documents this one format for both. The clipboard must be open.
+fn keep_out_of_history() {
+    if let Some(f) = raw::register_format("ExcludeClipboardContentFromMonitorProcessing") {
+        let _ = raw::set_without_clear(f.get(), &[0; 4]);
+    }
+}
+
+/// One format on the clipboard, as GSpot can put it back.
+enum Saved {
+    Bytes(Vec<u8>),
+    Picture(HENHMETAFILE),
+    /// No data: the format says something by being there (a column copy in a code editor).
+    Mark,
+}
+
+/// Object and link formats (Office, OLE). They work only while the copy belongs to the program that
+/// made it, and reading some of them makes Word add a bookmark or show an error (AutoHotkey found
+/// this and leaves them out too). The text, tables and pictures of the same copy have other formats.
+const OBJECT_FORMATS: [&str; 9] = ["DataObject", "Ole Private Data", "Object Descriptor", "ObjectLink", "OwnerLink", "Link Source", "Link Source Descriptor", "Native", "Embed Source"];
+
+/// OLE's own notes about a copy. With nothing beside them the clipboard holds nothing: .NET's
+/// Clipboard.Clear() leaves them behind.
+const OLE_NOTES: [&str; 2] = ["DataObject", "Ole Private Data"];
+
+const WOULD_LOSE: &str = "GSpot stopped, because it could not put back what you copied last. Copy a few words of plain text, then try again.";
+
+/// What was on the clipboard. `put_back`, or dropping it, puts it back.
+struct SavedClipboard {
+    items: Option<Vec<(u32, Saved)>>,
+    /// The clipboard's change count then.
+    seq: Option<std::num::NonZeroU32>,
+}
+
+impl SavedClipboard {
+    /// `None` when the person would lose what they copied.
+    fn take() -> Option<Self> {
+        let _open = open_clipboard()?;
+        let formats: Vec<(u32, String)> = raw::EnumFormats::new().map(|f| (f, raw::format_name_big(f).unwrap_or_default())).collect();
+        // Files that exist only inside the program that copied them (a mail attachment).
+        if formats.iter().any(|(_, name)| name.starts_with("FileGroupDescriptor")) && !raw::is_format_avail(CF_HDROP) {
+            return None;
+        }
+        let mut saved = Vec::new();
+        for (f, name) in &formats {
+            let item = match *f {
+                // Windows makes these again from the DIB and the enhanced metafile that it lists with them.
+                CF_BITMAP | CF_PALETTE | CF_METAFILEPICT => continue,
+                CF_ENHMETAFILE => {
+                    let Ok(h) = raw::get_clipboard_data(*f) else { continue };
+                    let copy = unsafe { CopyEnhMetaFileW(HENHMETAFILE(h.as_ptr()), PCWSTR::null()) };
+                    if copy.is_invalid() {
+                        continue;
+                    }
+                    Saved::Picture(copy)
+                }
+                // Handles that only the program that copied can use or draw.
+                CF_OWNERDISPLAY..=CF_GDIOBJLAST => continue,
+                _ if OBJECT_FORMATS.iter().any(|o| o.eq_ignore_ascii_case(name)) => continue,
+                _ => {
+                    let mut bytes = Vec::new();
+                    match raw::get_vec(*f, &mut bytes) {
+                        Ok(n) if n > 0 => Saved::Bytes(bytes),
+                        // Listed, but the program that has it did not hand it over.
+                        Err(_) if matches!(*f, CF_UNICODETEXT | CF_DIB | CF_HDROP) => return None,
+                        _ => Saved::Mark,
+                    }
+                }
+            };
+            saved.push((*f, item));
+        }
+        let empty = formats.iter().all(|(_, name)| OLE_NOTES.iter().any(|n| n.eq_ignore_ascii_case(name)));
+        let kept = empty || saved.iter().any(|(f, item)| *f != CF_LOCALE && !matches!(item, Saved::Mark));
+        kept.then(|| Self { items: Some(saved), seq: raw::seq_num() })
+    }
+
+    /// `false` when the person lost what they copied.
+    fn put_back(&mut self) -> bool {
+        let Some(items) = self.items.take() else { return true };
+        let open = open_busy_clipboard();
+        if open.is_none() || raw::seq_num() == self.seq {
+            for (_, item) in &items {
+                if let Saved::Picture(h) = item {
+                    let _ = unsafe { DeleteEnhMetaFile(Some(*h)) };
+                }
+            }
+            return open.is_some();
+        }
+        let _ = raw::empty();
+        let mut back = true;
+        for (f, item) in &items {
+            let put = match item {
+                Saved::Bytes(bytes) => raw::set_without_clear(*f, bytes).map_err(|e| e.to_string()),
+                Saved::Picture(h) => unsafe { SetClipboardData(*f, Some(HANDLE(h.0))) }.map(|_| ()).map_err(|e| {
+                    let _ = unsafe { DeleteEnhMetaFile(Some(*h)) };
+                    e.to_string()
+                }),
+                // Answers "no handle" also when it worked.
+                Saved::Mark => {
+                    let _ = unsafe { SetClipboardData(*f, None) };
+                    continue;
+                }
+            };
+            if let Err(e) = put {
+                log::warn!("clipboard format {f} was not put back: {e}");
+                back = false;
+            }
+        }
+        // The history has it from the first time, and a password must stay out of it.
+        if !items.is_empty() {
+            keep_out_of_history();
+        }
+        back
+    }
+}
+
+impl Drop for SavedClipboard {
+    fn drop(&mut self) {
+        self.put_back();
+    }
+}
+
+/// The part of the copied HTML that is the highlight, ready to be searched: Windows puts a header
+/// before the page, and marks where the highlight starts and ends.
+fn fragment(html: &str) -> String {
+    let html = html.split_once("<!--StartFragment-->").map_or(html, |(_, rest)| rest.split("<!--EndFragment-->").next().unwrap_or(rest));
+    html.to_ascii_lowercase().replace(": ", ":")
+}
+
+/// `Err` says why Replace would damage the document, `Ok` what formatting of the highlight it loses.
+/// Both are read from the HTML that the page copies with the text.
+fn replace_check(text: &str, html: &str) -> Result<Option<&'static str>, &'static str> {
+    let html = fragment(html);
+    if html.contains("<img") {
+        return Err("Replace would delete the picture in this highlight, so highlight only text and start the tool again, or press Copy and paste it yourself.");
+    }
+    // More than one cell, or a cell and something beside the table: plain text takes the table with it.
+    let cells = html.matches("<td").count();
+    if cells > 1 || cells == 1 && beside_table(&html) {
+        return Err("Replace would break the table, so highlight text inside one cell and start the tool again, or press Copy and paste it yourself.");
+    }
+    // Google Docs starts the plain text with a line break only where its HTML has one too, except in a table.
+    if cells == 0 && html.contains("docs-internal-guid") && text.starts_with(['\r', '\n']) && line_breaks(&html)[0].is_empty() {
+        return Err("Replace would change the line breaks here, so start the highlight at the first word and start the tool again, or press Copy and paste it yourself.");
+    }
+    // A paste gives all of it one kind of paragraph and one look: what is the same all through stays.
+    let looks = looks(&html);
+    // The whole takes the kind of the last paragraph: a heading there makes headings of the text above
+    // it, a paragraph there makes a paragraph of a heading above it.
+    let heading = |block: &str| block.starts_with('h') && block[1..].starts_with(|c: char| c.is_ascii_digit());
+    if looks.last().is_some_and(|(_, block, _)| heading(block)) && looks.iter().any(|(_, block, _)| !heading(block)) {
+        return Ok(Some("Replace will turn the text above the heading into a heading too. Links and mixed formatting in it will be lost too."));
+    }
+    if looks.iter().any(|(_, block, _)| heading(block)) && looks.last().is_some_and(|(item, block, _)| item.is_empty() && block.split(' ').next() == Some("p")) {
+        return Ok(Some("Replace will turn the heading in this highlight into normal text. Links and mixed formatting in it will be lost too."));
+    }
+    let lost = ["<a ", "<b>", "<strong", "<i>", "<em>", "<u>"].iter().any(|f| html.contains(f)) || looks.iter().any(|look| *look != looks[0]);
+    Ok(lost.then_some("Replace cannot keep links or mixed formatting, so some formatting in this highlight will be lost."))
+}
+
+/// How each run of words in the highlight looks: its list item, its block and its span style (bold,
+/// color, font, heading, list level).
+fn looks(html: &str) -> Vec<(&str, String, &str)> {
+    let (mut item, mut block, mut span) = ("", "", "");
+    let mut looks = Vec::new();
+    for piece in html.split('<').skip(1) {
+        let (tag, words) = piece.split_once('>').unwrap_or((piece, ""));
+        match tag.split(' ').next().unwrap_or_default() {
+            "li" => item = tag,
+            "/li" => item = "",
+            "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => block = tag,
+            "/p" | "/h1" | "/h2" | "/h3" | "/h4" | "/h5" | "/h6" => block = "",
+            "span" => span = tag,
+            "/span" => span = "",
+            _ => {}
+        }
+        if !words.trim().is_empty() {
+            // Docs puts space above the first item of a list and below the last: that is the list's.
+            looks.push((item, if item.is_empty() { block.to_string() } else { without_margins(block) }, span));
+        }
+    }
+    looks
+}
+
+/// A tag without the space above and below that its style asks for.
+fn without_margins(tag: &str) -> String {
+    let mut tag = tag.to_string();
+    for name in ["margin-top:", "margin-bottom:"] {
+        if let Some(at) = tag.find(name) {
+            let end = tag[at..].find([';', '"']).map_or(tag.len(), |n| at + n + usize::from(tag[at + n..].starts_with(';')));
+            tag.replace_range(at..end, "");
+        }
+    }
+    tag
+}
+
+/// The line breaks of a highlight, read from its HTML: the ones before its first line, after each
+/// line, and after the last. "\n" starts a paragraph or is an empty one, "\u{b}" is a break inside a
+/// paragraph (Shift+Enter). The plain text of a copy writes both as "\r\n", and some twice.
+fn line_breaks(html: &str) -> Vec<String> {
+    let mut breaks = vec![String::new()];
+    let (mut in_span, mut words) = (false, false);
+    for piece in html.split('<').skip(1) {
+        let (tag, after) = piece.split_once('>').unwrap_or((piece, ""));
+        in_span = tag.starts_with("span") || in_span && tag != "/span";
+        let br = tag.starts_with("br") && !tag.contains("apple-interchange-newline");
+        if br || matches!(tag, "/p" | "/h1" | "/h2" | "/h3" | "/h4" | "/h5" | "/h6") {
+            if std::mem::take(&mut words) {
+                breaks.push(String::new());
+            }
+            if let Some(last) = breaks.last_mut() {
+                last.push(if br && in_span { '\u{b}' } else { '\n' });
+            }
+        }
+        words |= !after.trim().is_empty();
+    }
+    if words {
+        breaks.push(String::new());
+    }
+    breaks
+}
+
+/// `breaks` with the spaces that `plain` has on the lines without words: the HTML says which kind
+/// each break is, only the plain text says what stands between two of them.
+fn with_blank_lines(plain: &str, breaks: Vec<String>) -> Vec<String> {
+    // The blank lines before the first line of words, after each one, and after the last.
+    let mut blank = vec![vec![]];
+    for line in plain.split('\n') {
+        match blank.last_mut() {
+            Some(here) if line.trim().is_empty() => here.push(line),
+            _ => blank.push(vec![]),
+        }
+    }
+    let with = |(k, (kinds, blank)): (usize, (String, Vec<&str>))| {
+        let mut blank = blank.into_iter();
+        // Before the first words a blank line starts the highlight; elsewhere a break does.
+        let mut out = String::from(if k == 0 { blank.next().unwrap_or_default() } else { "" });
+        for kind in kinds.chars() {
+            out.push(kind);
+            out.push_str(blank.next().unwrap_or_default());
+        }
+        out
+    };
+    breaks.into_iter().zip(blank).enumerate().map(with).collect()
+}
+
+/// The spaces and breaks around a text that are not part of it. A no-break space is part of it.
+fn outer(c: char) -> bool {
+    c.is_whitespace() && c != '\u{a0}'
+}
+
+/// What to paste over `source` (the highlight's plain text, with its `html`) so that only its words
+/// become `answer`: its own line breaks and outer spaces stay. `None` when `answer` is the same text.
+fn replacement(source: &str, html: &str, answer: &str) -> Option<String> {
+    let plain = source.replace('\r', "");
+    // Spaces at the end of a line are not part of its words. A no-break space is.
+    let words = |line: &str| line.trim_end_matches([' ', '\t']).to_string();
+    let filled = |line: &&str| !line.trim().is_empty();
+    let lines: Vec<&str> = plain.split('\n').filter(filled).collect();
+    let first = lines.first().copied().unwrap_or_default();
+    let last = lines.last().copied().unwrap_or_default();
+    let (indent, trail) = (&first[..first.len() - first.trim_start().len()], &last[last.trim_end().len()..]);
+    // The answer from its first line with words to its last one. A no-break space of its own at either
+    // end stays, unless the highlight has it there already: that one stays by itself.
+    let mut answer: Vec<String> = answer.replace('\r', "").split('\n').map(words).collect();
+    answer.drain(..answer.iter().position(|line| filled(&line.as_str())).unwrap_or(answer.len()));
+    answer.truncate(answer.iter().rposition(|line| filled(&line.as_str())).map_or(0, |i| i + 1));
+    let answer = answer.join("\n");
+    let answer = answer.trim_matches(outer);
+    let answer = answer.strip_prefix(indent.trim_matches(outer)).unwrap_or(answer);
+    let mut answer = answer.strip_suffix(trail.trim_matches(outer)).unwrap_or(answer).to_string();
+    // A model likes to add empty lines between paragraphs: none where the highlight has none.
+    while !plain.trim().contains("\n\n") && answer.contains("\n\n") {
+        answer = answer.replace("\n\n", "\n");
+    }
+    // The same words on the same lines: the empty lines between them stay the highlight's own, so
+    // nothing would change.
+    if answer.split('\n').filter(filled).map(str::to_string).eq(plain.trim().split('\n').filter(filled).map(words)) {
+        return None;
+    }
+    let html = fragment(html);
+    let mut breaks = line_breaks(&html);
+    if breaks.len() != lines.len() + 1 {
+        // The HTML does not go with the text: take the breaks of the text itself.
+        breaks = vec![String::new()];
+        for (i, line) in plain.split('\n').enumerate() {
+            if let (true, Some(last)) = (i > 0, breaks.last_mut()) {
+                last.push('\n');
+            }
+            if filled(&line) {
+                breaks.push(String::new());
+            }
+        }
+    }
+    let breaks = with_blank_lines(&plain, breaks);
+    // As many lines as the highlight has: each goes where one of its lines was.
+    let new: Vec<&str> = answer.split('\n').filter(filled).collect();
+    let body = if new.len() == lines.len() {
+        new.iter().enumerate().map(|(i, line)| format!("{}{line}", if i > 0 { &breaks[i] } else { "" })).collect()
+    } else {
+        // Another number of lines. Where all breaks between the highlight's lines are Shift+Enter,
+        // those of the answer are too.
+        let between = breaks.get(1..lines.len()).unwrap_or_default();
+        if !between.is_empty() && between.iter().all(|b| !b.contains('\n')) { answer.replace('\n', "\u{b}") } else { answer.clone() }
+    };
+    // In a table cell the line breaks around the text belong to the table.
+    let (mut lead, mut tail) = (String::new(), String::new());
+    if !html.contains("<td") {
+        lead = breaks[0].clone();
+        tail = breaks.last().cloned().unwrap_or_default();
+        // A paste leaves the break that ends the highlight's last paragraph: not pasted again.
+        if tail.ends_with('\n') {
+            tail.pop();
+        }
+    }
+    Some(format!("{lead}{indent}{body}{trail}{tail}"))
+}
+
+/// `answer` as Replace will put it in over `source`, for the panel to show: with the empty lines that
+/// the document will have, and no others.
+pub fn as_put(source: &str, answer: &str) -> String {
+    replacement(source, "", answer).unwrap_or_else(|| source.replace('\r', "")).trim_matches(outer).to_string()
+}
+
+/// `text` as the Windows "HTML Format": a span without a style of its own for each line, so that the
+/// words take the formatting of the place, and "<br>" between the lines.
+fn cf_html(text: &str) -> String {
+    let line = |l: &str| {
+        if l.is_empty() {
+            return String::new();
+        }
+        let l = l.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace(' ', "&#160;").replace('\u{b}', "&#11;");
+        format!("<span style=\"white-space:pre-wrap\">{l}</span>")
+    };
+    // No line end between the tags: Google Docs takes one after the last span for a space.
+    let (open, close) = ("<html><body><!--StartFragment-->", "<!--EndFragment--></body></html>");
+    let inside = text.split('\n').map(line).collect::<Vec<_>>().join("<br>");
+    // The header says at which bytes the page and the highlight start and end; its length never changes.
+    let header = |a: usize, b: usize, c: usize, d: usize| format!("Version:0.9\r\nStartHTML:{a:010}\r\nEndHTML:{b:010}\r\nStartFragment:{c:010}\r\nEndFragment:{d:010}\r\n");
+    let start = header(0, 0, 0, 0).len();
+    let from = start + open.len();
+    header(start, from + inside.len() + close.len(), from, from + inside.len()) + open + &inside + close
+}
+
+/// Is there a paragraph or a word before or after the table?
+fn beside_table(html: &str) -> bool {
+    let before = html.split("<table").next().unwrap_or_default();
+    let after = html.rsplit_once("</table>").map_or("", |(_, after)| after);
+    [before, after].iter().any(|part| {
+        // The words are what follows each tag.
+        let words = |(i, piece): (usize, &str)| !if i == 0 { piece } else { piece.split_once('>').map_or("", |(_, rest)| rest) }.trim().is_empty();
+        part.contains("<p") || part.split('<').enumerate().any(words)
+    })
+}
+
+/// The highlighted text, and what `replace_check` says of it.
+pub type Highlight = (String, Result<Option<&'static str>, &'static str>);
+
+/// Press Ctrl+C and take the text and its HTML off the clipboard the moment that the page lets go of
+/// it, before the clipboard history reads it. Empty when nothing is highlighted, `None` when that could not be
+/// seen (a busy clipboard, or a copy without text). A copy that comes after `wait` stays on the
+/// clipboard in the place of what the person had: do not cut the wait short.
+///
+/// Before the browser can write, Windows waits about 5 seconds for the program that the person copied
+/// from last, if that one is busy. The browser has the clipboard open for all that time, so the wait
+/// goes on for as long as somebody has it open.
+fn copy_highlight(wait: Duration) -> Option<(String, String)> {
+    let before = raw::seq_num();
+    let asked = Instant::now();
+    let (mut end, mut look) = (asked + wait, asked);
+    press_ctrl(VK_C);
+    let mut text = Vec::new();
+    loop {
+        sleep(Duration::from_millis(1));
+        let now = Instant::now();
+        if raw::seq_num() == before && now < look {
+            continue;
+        }
+        look = now + Duration::from_millis(50);
+        let Ok(_open) = clipboard_win::Clipboard::new() else {
+            if now > asked + wait + Duration::from_secs(20) {
+                return None;
+            }
+            let soon = now + Duration::from_millis(200);
+            if end < soon {
+                end = soon;
+            }
+            continue;
+        };
+        if raw::seq_num() != before && raw::get_string(&mut text).is_ok() {
+            // The same copy with its formatting: tables, bold, links.
+            let mut html = Vec::new();
+            if let Some(f) = raw::register_format("HTML Format") {
+                let _ = raw::get_vec(f.get(), &mut html);
+            }
+            let _ = raw::empty();
+            return String::from_utf8(text).ok().map(|text| (text, String::from_utf8_lossy(&html).into_owned()));
+        }
+        if now >= end {
+            return (raw::seq_num() == before).then(Default::default);
+        }
+    }
+}
+
+/// Copy the highlight and, with `swap`, paste the answer over it (see `highlighted`). Leaves its own text on the clipboard.
+fn copy_and_swap(ready: &dyn Fn() -> bool, swap: Option<(String, String)>) -> Result<Option<Highlight>> {
+    let asked = Instant::now();
+    let wait = Duration::from_millis(2_500);
+    let (copied, html) = copy_highlight(wait).unwrap_or_default();
+    // Longer than `wait` was the clipboard, not the page.
+    let took = asked.elapsed().min(wait);
+    let check = replace_check(&copied, &html);
+    // A tool that only reads hears what Replace will not be able to do.
+    let Some((source, answer)) = swap else { return Ok(Some((copied, check))) };
+    if copied != source {
+        return Err(anyhow!("The highlighted text is not the text that this answer is for. Highlight that text again, then press Replace."));
+    }
+    check.map_err(|why| anyhow!(why))?;
+    let new = replacement(&source, &html, &answer).ok_or_else(|| anyhow!("The new text is the same as the highlighted text, so there is nothing to replace."))?;
+    {
+        let _open = open_clipboard().ok_or_else(|| anyhow!("Another program is using the clipboard. Try again."))?;
+        let unused = |e| anyhow!("GSpot could not use the clipboard: {e}");
+        raw::set_string(&new).map_err(unused)?;
+        // Google Docs adds a paragraph to a pasted plain text that has line breaks; this HTML it pastes as it is.
+        // A Shift+Enter ("\u{b}") is a line break too.
+        if new.contains(['\n', '\u{b}']) {
+            let format = raw::register_format("HTML Format").ok_or_else(|| anyhow!("GSpot could not use the clipboard. Try again."))?;
+            raw::set_without_clear(format.get(), cf_html(&new).as_bytes()).map_err(unused)?;
+        }
+        keep_out_of_history();
+    }
+    sleep(Duration::from_millis(60));
+    if !ready() {
+        return Err(anyhow!("GSpot replaced nothing, because you moved to another text box. Highlight the text again, then press Replace."));
+    }
+    press_ctrl(VK_V);
+    // Give a slow page time to take the text.
+    let settle = Duration::from_millis(800) + took;
+    sleep(settle);
+    // While another program has the clipboard open, the page cannot paste or copy.
+    let free = clipboard_win::Clipboard::new().is_ok() || {
+        let freed = open_busy_clipboard().is_some();
+        sleep(settle);
+        freed
+    };
+    // The page cannot be read back. But a paste ends the highlight, and Ctrl+C then copies
+    // nothing; a document that only shows its text keeps the highlight. In a table cell Google
+    // Docs leaves the new text highlighted.
+    let words = |s: &str| s.replace('\r', "").replace('\u{b}', "\n").trim_matches('\n').to_string();
+    match (free && ready()).then(|| copy_highlight(Duration::from_millis(500) + took * 3)).flatten() {
+        Some((now, _)) if now.is_empty() => Ok(Some((copied, Ok(None)))),
+        Some((now, _)) if now == source => Err(anyhow!("This document did not take the new text. Check that you can edit it, and that it is not in Viewing mode.")),
+        Some((now, _)) if words(&now) == words(&new) => Ok(Some((copied, Ok(None)))),
+        _ => Err(anyhow!("GSpot pasted the new text, but could not see if the document took it. Look at your document.")),
+    }
+}
+
+/// Two pastes or copies at once would save and put back each other's clipboard.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// The highlighted text of a Google Docs page, which draws its text, read with Ctrl+C; empty when
+/// nothing is highlighted, `None` when the box is not in Google Docs (there Ctrl+C can mean "stop").
+/// With the text comes what Replace would lose (`Ok`) or why it would refuse (`Err`).
+/// With `swap` = (text that the answer is for, answer) it then pastes the answer over the highlight,
+/// but only while the highlight is still that text. Only for a tool or Replace that the person pressed.
+pub fn highlighted(el: &Element, swap: Option<(String, String)>) -> Result<Option<Highlight>> {
+    let el = el.clone();
+    std::thread::Builder::new()
+        .name("highlighted".into())
+        .spawn(move || {
+            let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+            // A double click on Replace is one press. Its second click brings the panel back in
+            // front, so the document is taken after it: Windows' double-click time is 500 ms.
+            if swap.is_some() {
+                sleep(Duration::from_millis(500));
+            }
+            let watcher = Watcher::new();
+            if !watcher.in_google_docs(&el) {
+                return Ok(None);
+            }
+            // Asked before every key press: this same box has the focus. The watcher never answers a password box.
+            let ready = || foreground() == el.0.top && watcher.focused_editable().is_some_and(|(now, _)| now.same_as(&el));
+            let not_reading = || anyhow!("GSpot is not reading a text box now. Click in the text box that you want to use, then try again.");
+            set_foreground(el.0.top);
+            if !(0..20).any(|_| {
+                sleep(Duration::from_millis(50));
+                ready()
+            }) {
+                return Err(not_reading());
+            }
+            let mut saved = SavedClipboard::take().ok_or_else(|| anyhow!(WOULD_LOSE))?;
+            if !ready() {
+                return Err(not_reading());
+            }
+            let replaces = swap.is_some();
+            let result = copy_and_swap(&ready, swap);
+            if saved.put_back() {
+                return result;
+            }
+            let lost = "GSpot could not put back what you copied last. If you still need it, copy it again.";
+            Err(match result {
+                Ok(_) if replaces => anyhow!("The new text is in your document. But {lost}"),
+                Ok(_) => anyhow!("{lost} Then start the tool again."),
+                Err(e) => anyhow!("{e} Also, {lost}"),
+            })
+        })?
+        .join()
+        .map_err(|_| anyhow!("Reading the highlighted text stopped unexpectedly."))?
 }
 
 /// Replace `len` UTF-16 units at `loc` with `replacement` in the host field.
@@ -782,6 +1355,7 @@ pub fn replace_range(el: &Element, _pid: i32, loc: usize, len: usize, replacemen
     std::thread::Builder::new()
         .name("replace".into())
         .spawn(move || {
+            let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
             com_init();
             ladder(&el, loc, len, &replacement, &before)
         })?
@@ -827,17 +1401,18 @@ fn ladder(el: &Element, loc: usize, len: usize, replacement: &str, before: &str)
                     set_foreground(el.0.top);
                     sleep(Duration::from_millis(150));
                 }
-                if paste_text(replacement).is_ok() {
-                    for _ in 0..6 {
-                        sleep(Duration::from_millis(80));
-                        if let Some(new_text) = verified(el, loc, replacement) {
-                            return Ok(ApplyResult { method: Method::Paste, new_text });
-                        }
-                    }
-                    if let Some(now) = text(el) {
-                        if now == expected {
-                            return Ok(ApplyResult { method: Method::Paste, new_text: now });
-                        }
+                // The old text can have the replacement at `loc` too ("tests" to "test"). Words that only go
+                // away cannot be seen to land: Edge ignores an empty paste.
+                let landed = || replacement.is_empty() || verified(el, loc, replacement).is_some_and(|now| now != live || live == expected);
+                // A paste that GSpot refused stops here: rung 3 writes the whole box, and in a mail or a
+                // chat in the browser that deletes its bold words, links and pictures.
+                paste_text(replacement, &landed)?;
+                if let Some(new_text) = verified(el, loc, replacement) {
+                    return Ok(ApplyResult { method: Method::Paste, new_text });
+                }
+                if let Some(now) = text(el) {
+                    if now == expected {
+                        return Ok(ApplyResult { method: Method::Paste, new_text: now });
                     }
                 }
             }
@@ -855,4 +1430,123 @@ fn ladder(el: &Element, loc: usize, len: usize, replacement: &str, before: &str)
         }
     }
     Err(anyhow!("This app did not accept the replacement. Try editing it directly."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn utf16(s: &str) -> Vec<u8> {
+        s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()
+    }
+
+    /// The tests below use the real clipboard, one at a time.
+    static ONE_CLIPBOARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// The real clipboard of this computer: what the person copied is there again after GSpot used it.
+    /// One test for all cases, because there is one clipboard.
+    #[test]
+    fn the_clipboard_is_put_back_as_it_was() {
+        let _one = ONE_CLIPBOARD.lock().unwrap_or_else(|e| e.into_inner());
+        const CF_DIB: u32 = 8;
+        const CF_UNICODETEXT: u32 = 13;
+        let html = raw::register_format("HTML Format").unwrap().get();
+        let own = raw::register_format("GSpot test format").unwrap().get();
+        // A 1x1 picture: the 40-byte header and one pixel.
+        let mut dib = vec![0u8; 44];
+        (dib[0], dib[4], dib[8], dib[12], dib[14], dib[40]) = (40, 1, 1, 1, 32, 200);
+        let cases: Vec<(&str, Vec<(u32, Vec<u8>)>)> = vec![
+            ("nothing", vec![]),
+            ("text", vec![(CF_UNICODETEXT, utf16("a phone number, \u{e9} \u{1f600}"))]),
+            ("formatted text", vec![(CF_UNICODETEXT, utf16("Total")), (html, b"<b>Total</b>\0".to_vec()), (own, vec![7; 5000])]),
+            ("a picture", vec![(CF_DIB, dib)]),
+        ];
+        for (what, items) in cases {
+            {
+                let _open = open_clipboard().expect("the clipboard opens");
+                raw::empty().unwrap();
+                for (f, data) in &items {
+                    raw::set_without_clear(*f, data).unwrap_or_else(|e| panic!("{what}: {e}"));
+                }
+            }
+            let saved = SavedClipboard::take().unwrap_or_else(|| panic!("{what}: GSpot refused"));
+            {
+                // What Google Docs does on Ctrl+C.
+                let _open = open_clipboard().expect("the clipboard opens");
+                raw::set_string("the highlighted text").unwrap();
+            }
+            drop(saved);
+            let _open = open_clipboard().expect("the clipboard opens");
+            for f in [CF_UNICODETEXT, html, own, CF_DIB] {
+                let mut now = Vec::new();
+                let is_there = raw::get_vec(f, &mut now).is_ok();
+                match items.iter().find(|(g, _)| *g == f) {
+                    // Windows may answer a few bytes more than were put in.
+                    Some((_, data)) => assert!(is_there && now.starts_with(data), "{what}: format {f} is not what it was"),
+                    None => assert!(!is_there, "{what}: format {f} was not there before"),
+                }
+            }
+        }
+
+        // A mail attachment: only the mail program can put it back, so GSpot leaves the clipboard alone.
+        let attachment = raw::register_format("FileGroupDescriptorW").unwrap().get();
+        {
+            let _open = open_clipboard().expect("the clipboard opens");
+            raw::empty().unwrap();
+            raw::set_without_clear(attachment, b"report.pdf\0").unwrap();
+        }
+        assert!(SavedClipboard::take().is_none());
+        assert!(raw::is_format_avail(attachment));
+    }
+
+    /// What the clipboard holds now, by name.
+    fn formats_now() -> Vec<(u32, String)> {
+        let _open = open_clipboard().expect("the clipboard opens");
+        raw::EnumFormats::new().map(|f| (f, raw::format_name_big(f).unwrap_or_default())).collect()
+    }
+
+    /// A4: a clipboard that was cleared holds nothing but OLE's own notes, if anything. GSpot goes
+    /// on, and afterwards it is empty again.
+    #[test]
+    fn a4_a_cleared_clipboard_is_saved_and_is_empty_again() {
+        let _one = ONE_CLIPBOARD.lock().unwrap_or_else(|e| e.into_inner());
+        let uses_and_puts_back = |what: &str| {
+            let saved = SavedClipboard::take().unwrap_or_else(|| panic!("{what}: GSpot refused {:?}", formats_now()));
+            {
+                // What Google Docs does on Ctrl+C.
+                let _open = open_clipboard().expect("the clipboard opens");
+                raw::set_string("the highlighted text").unwrap();
+            }
+            drop(saved);
+            assert_eq!(formats_now(), vec![], "{what}: the clipboard is not empty again");
+        };
+        let put = |formats: &[u32]| {
+            let _open = open_clipboard().expect("the clipboard opens");
+            raw::empty().unwrap();
+            for f in formats {
+                raw::set_without_clear(*f, b"\x10\x03").unwrap();
+            }
+        };
+        let named = |name: &str| raw::register_format(name).unwrap().get();
+        let (object, private, embedded) = (named("DataObject"), named("Ole Private Data"), named("Embed Source"));
+        for notes in [vec![], vec![object], vec![private], vec![object, private]] {
+            put(&notes);
+            uses_and_puts_back(&format!("notes {notes:?}"));
+        }
+
+        // The same state, made by .NET itself.
+        let script = "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::SetText('words'); [System.Windows.Forms.Clipboard]::Clear()";
+        let done = std::process::Command::new("powershell").args(["-NoProfile", "-STA", "-Command", script]).status().expect("PowerShell runs");
+        assert!(done.success(), "PowerShell could not clear the clipboard");
+        let left = formats_now();
+        assert!(left.iter().all(|(_, name)| name == "DataObject" || name == "Ole Private Data"), "Clipboard.Clear() left {left:?}");
+        uses_and_puts_back("Clipboard.Clear()");
+
+        // An embedded object is something that the person copied, and GSpot cannot put it back.
+        for formats in [vec![embedded], vec![object, embedded], vec![object, private, embedded]] {
+            put(&formats);
+            assert!(SavedClipboard::take().is_none(), "{formats:?}");
+            assert!(raw::is_format_avail(embedded), "{formats:?}");
+        }
+    }
 }

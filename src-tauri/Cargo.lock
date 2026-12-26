@@ -3089,11 +3089,12 @@ dependencies = [
 
 [[package]]
 name = "grammarlama"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "anyhow",
  "arboard",
  "chrono",
+ "clipboard-win",
  "core-foundation 0.10.1",
  "dirs 5.0.1",
  "env_logger",

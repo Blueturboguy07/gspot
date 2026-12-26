@@ -86,6 +86,15 @@ pub fn provider_units(text: &str, u16_off: usize, crlf_as_one: bool, by_codepoin
     units + u16_off.saturating_sub(u16)
 }
 
+/// Where `text` goes over `max` characters, as a byte position; `None` when it does not. A line
+/// break is one character (`\r\n` on Windows), and the line breaks at the two ends are not counted:
+/// Google Docs puts some there itself.
+pub fn past_limit(text: &str, max: usize) -> Option<usize> {
+    let from = text.len() - text.trim_start_matches(['\r', '\n']).len();
+    let words = text[from..].trim_end_matches(['\r', '\n']);
+    words.char_indices().filter(|(_, c)| *c != '\r').nth(max).map(|(at, _)| from + at)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

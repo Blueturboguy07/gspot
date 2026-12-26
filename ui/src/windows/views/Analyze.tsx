@@ -2,15 +2,17 @@ import { useEffect, useState } from "react";
 import type { Ctx } from "../Panel";
 import { Hero, NoDoc, Steps, TitleBar, useFeature, Empty, ErrorNotice } from "../Panel";
 import { ipc } from "../../lib/ipc";
+import { readsOnlyHighlight } from "../../lib/platform";
 import { LANGUAGES } from "../../lib/text";
 import * as I from "../../components/icons";
-import { RewriteResult } from "./Rewrite";
+import { RewriteResult, wordsNow } from "./Rewrite";
 
 export function Translate({ ctx }: { ctx: Ctx }) {
-  const f = useFeature<{ translation: string; detected_language: string; idioms: { text: string; meaning: string; origin: string; example: string }[]; used_selection: boolean }>("translate", ["Detecting language", "Translating"]);
+  const f = useFeature<{ translation: string; detected_language: string; idioms: { text: string; meaning: string; origin: string; example: string }[]; used_selection: boolean; original?: string; replace_note?: string | null; replace_blocked?: boolean }>("translate", ["Detecting language", "Translating"]);
   const target = ctx.settings.target_language;
   if (!ctx.doc) return <NoDoc ctx={ctx} />;
-  const src = ctx.doc.selected_text || ctx.doc.text;
+  const doc = ctx.doc;
+  const highlight = readsOnlyHighlight(doc.text);
   return (
     <>
       <TitleBar title="" right={<button title="Info" onClick={() => ctx.toast("Translation runs through your configured model.")}><I.Info /></button>} />
@@ -23,7 +25,7 @@ export function Translate({ ctx }: { ctx: Ctx }) {
         : f.data ? (
           <>
             <div className="section-label">{f.data.detected_language ? `${f.data.detected_language} → ${target}` : target}</div>
-            <RewriteResult ctx={ctx} original={src} rewritten={f.data.translation} usedSelection={f.data.used_selection} onBack={f.reset} />
+            <RewriteResult ctx={ctx} madeFor={f.madeFor!} source={f.data.original} note={f.data.replace_note} blocked={f.data.replace_blocked} rewritten={f.data.translation} usedSelection={f.data.used_selection} onBack={f.reset} />
             {f.data.idioms?.map((id, i) => (
               <div className="card" key={i} style={{ marginTop: 12 }}><div className="card__title" style={{ fontSize: 15 }}>“{id.text}”</div>
                 {id.meaning && <div className="card__desc"><b>Meaning</b> <i>{id.meaning}</i></div>}
@@ -33,10 +35,10 @@ export function Translate({ ctx }: { ctx: Ctx }) {
           </>
         ) : (
           <>
-            <Empty icon={<I.Translate />} title="Ready to translate.">Select any text or translate the full page in one click.</Empty>
+            <Empty icon={<I.Translate />} title="Ready to translate.">{highlight ? "In Google Docs, highlight the text that you want to translate." : "Select any text or translate the full page in one click."}</Empty>
             <div className="row-actions" style={{ justifyContent: "center" }}>
-              {ctx.doc.selected_text && <button className="btn btn--primary" onClick={() => f.run({ target })}>Translate selection</button>}
-              <button className={"btn " + (ctx.doc.selected_text ? "btn--outline" : "btn--primary")} onClick={() => f.run({ target, whole: true })}>Translate all</button>
+              {doc.selected_text && <button className="btn btn--primary" onClick={() => f.run({ target }, wordsNow(doc))}>Translate selection</button>}
+              <button className={"btn " + (doc.selected_text ? "btn--outline" : "btn--primary")} onClick={() => f.run({ target, whole: true }, wordsNow(doc, true))}>{highlight ? "Translate highlighted text" : "Translate all"}</button>
             </div>
           </>
         )}
@@ -48,6 +50,7 @@ export function Translate({ ctx }: { ctx: Ctx }) {
 export function Explain({ ctx }: { ctx: Ctx }) {
   const f = useFeature<{ summary: string; explanation: string; terms: { term: string; definition: string }[]; used_selection: boolean }>("explain", ["Reading", "Explaining"]);
   if (!ctx.doc) return <NoDoc ctx={ctx} />;
+  const highlight = readsOnlyHighlight(ctx.doc.text);
   return (
     <>
       <TitleBar title="" right={<button title="Info" onClick={() => ctx.toast("Explain It uses your configured model.")}><I.Info /></button>} />
@@ -67,10 +70,10 @@ export function Explain({ ctx }: { ctx: Ctx }) {
           </>
         ) : (
           <>
-            <Empty icon={<I.Glasses />} title="Spot something confusing?">Highlight text for a quick explainer, or explain the whole page in one click.</Empty>
+            <Empty icon={<I.Glasses />} title="Spot something confusing?">{highlight ? "In Google Docs, highlight the text that you want to understand." : "Highlight text for a quick explainer, or explain the whole page in one click."}</Empty>
             <div className="row-actions" style={{ justifyContent: "center" }}>
               {ctx.doc.selected_text && <button className="btn btn--primary" onClick={() => f.run({})}>Explain selection</button>}
-              <button className={"btn " + (ctx.doc.selected_text ? "btn--outline" : "btn--primary")} onClick={() => f.run({ whole: true })}>Explain the whole page</button>
+              <button className={"btn " + (ctx.doc.selected_text ? "btn--outline" : "btn--primary")} onClick={() => f.run({ whole: true })}>{highlight ? "Explain highlighted text" : "Explain the whole page"}</button>
             </div>
           </>
         )}
@@ -94,16 +97,19 @@ export function Rewriter({ ctx }: { ctx: Ctx }) {
   data?.phrases.forEach((p) => { if (!done.has(p.id)) counts[p.bucket]++; });
   const total = data?.phrases.length ?? 0;
   const reviewed = done.size;
+  // Suggestions are for a sentence: when it changes, they are not for the new one.
+  const suggKey = (p: Phrase) => p.id + p.sentence;
   const getSuggestions = async (p: Phrase) => {
-    setSugg((s) => ({ ...s, [p.id]: "loading" }));
-    try { const r = await ipc.runFeature<{ suggestions: string[] }>("rewrite_phrase", { sentence: p.sentence, phrase: p.phrase }); setSugg((s) => ({ ...s, [p.id]: r.suggestions })); }
-    catch (e) { ctx.toast(String(e)); setSugg((s) => { const n = { ...s }; delete n[p.id]; return n; }); }
+    const key = suggKey(p);
+    setSugg((s) => ({ ...s, [key]: "loading" }));
+    try { const r = await ipc.runFeature<{ suggestions: string[] }>("rewrite_phrase", { sentence: p.sentence, phrase: p.phrase }); setSugg((s) => ({ ...s, [key]: r.suggestions })); }
+    catch (e) { ctx.toast(String(e)); setSugg((s) => { const n = { ...s }; delete n[key]; return n; }); }
   };
   const apply = async (p: Phrase, text: string) => {
     const d = ctx.doc!;
     const start = d.text.indexOf(p.sentence);
     if (start < 0) { ctx.toast("The sentence changed. Rescan."); return; }
-    try { await ipc.replaceRange(start, start + p.sentence.length, text); setDone((s) => new Set(s).add(p.id)); ctx.toast("Replaced"); } catch (e) { ctx.toast(String(e)); }
+    try { await ipc.replaceRange(text, { doc: d.id, start, end: start + p.sentence.length, text: p.sentence }); setDone((s) => new Set(s).add(p.id)); ctx.toast("Replaced"); } catch (e) { ctx.toast(String(e)); }
   };
   return (
     <>
@@ -128,7 +134,7 @@ export function Rewriter({ ctx }: { ctx: Ctx }) {
             </div>
             {phrases.length === 0 && <Empty icon={<I.Check />} title="All phrases reviewed">You addressed all AI phrases found in your doc.</Empty>}
             {phrases.map((p) => {
-              const s = sugg[p.id];
+              const s = sugg[suggKey(p)];
               const before = p.sentence.slice(0, p.sentence.toLowerCase().indexOf(p.phrase.toLowerCase()));
               const after = p.sentence.slice(before.length + p.phrase.length);
               return (
@@ -216,7 +222,7 @@ export function Plagiarism({ ctx }: { ctx: Ctx }) {
           <>
             <div className="score-head" style={{ borderBottom: 0, paddingTop: 10 }}>
               <div className="score-big"><b>{Math.round(d.overall_pct)}%</b><span>matched</span></div>
-              <div><h3>{d.sources.length === 0 ? "No matches found" : `${d.sources.length} source${d.sources.length === 1 ? "" : "s"} with matching text`}</h3><p>Checked {d.words} words against the web with {d.searches ?? d.queries.length} searches.{d.search_via === "publik" ? " Searched with publik API." : d.search_via === "brave" ? " Searched with your Brave key." : ""}</p></div>
+              <div><h3>{d.sources.length === 0 ? "No matches found" : `${d.sources.length} source${d.sources.length === 1 ? "" : "s"} with matching text`}</h3><p>Checked {d.words} words against the web with {d.searches ?? d.queries.length} search{(d.searches ?? d.queries.length) === 1 ? "" : "es"}.{d.search_via === "publik" ? " Searched with publik API." : d.search_via === "brave" ? " Searched with your Brave key." : ""}</p></div>
             </div>
             {d.search_note && <div className="notice">{d.search_note}</div>}
             {d.sources.map((s, i) => (

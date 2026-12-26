@@ -81,7 +81,7 @@ pub async fn detect(cfg: &LlmConfig, text: &str) -> Result<Value> {
     if sig.words < 8 {
         return Ok(json!({"too_short": true, "min_words": 8}));
     }
-    let judge = llm::complete_json(cfg, super::prompts::DETECTOR_JUDGE_SYSTEM, &format!("TEXT:\n{}", super::clip(text, 10000)), 0.1).await;
+    let judge = llm::complete_json(cfg, super::prompts::DETECTOR_JUDGE_SYSTEM, &format!("TEXT:\n{}", super::clip(text, 12000)), 0.1).await;
     let (judge_ai, reasons, most_ai) = match judge {
         Ok(v) => (
             v["ai_likelihood"].as_f64().unwrap_or(50.0).clamp(0.0, 100.0),

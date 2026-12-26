@@ -2,8 +2,8 @@
 .SYNOPSIS
   Windows end-to-end gate for GSpot. Installs the NSIS installer, starts GSpot with
   its debug probe, and drives it against real Windows text fields: Notepad (Win32
-  edit control), WordPad (rich edit) when the OS still has it, and a text area in
-  Microsoft Edge. Takes a desktop screenshot at each step.
+  edit control), WordPad (rich edit) when the OS still has it, a text area in
+  Microsoft Edge, a formatted box in Edge (paste.ps1), and a page in Edge that works like Google Docs (google-docs.ps1). Takes a desktop screenshot at each step.
 
   It types, moves the pointer and clicks, so run it only on a disposable machine
   (a GitHub Actions Windows runner), never on a computer someone is using.
@@ -600,6 +600,14 @@ try {
       Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     } else { Fail "Edge opens" "no window" }
   } else { Fail "Edge" "not installed" }
+
+  # --- 6a. Accept in a formatted box in Edge, with a picture or a mail attachment copied ----
+  . (Join-Path $PSScriptRoot "paste.ps1")
+  if ($edge) { Test-Pastes $edge }
+
+  # --- 6b. Google Docs: a page in Edge that draws its text and copies like Google Docs --------
+  . (Join-Path $PSScriptRoot "google-docs.ps1")
+  if ($edge) { Test-GoogleDocs $edge }
 
   # --- 7. Terminals are skipped -----------------------------------------------------
   $cmd = Start-Process cmd.exe -ArgumentList "/k", "echo GSpot stays out of terminals" -PassThru

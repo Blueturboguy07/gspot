@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import type { Ctx } from "../Panel";
+import { useHeld, type Ctx } from "../Panel";
 import { ipc, on } from "../../lib/ipc";
+import { readsOnlyHighlight } from "../../lib/platform";
 import * as I from "../../components/icons";
 
 interface Msg { role: "user" | "assistant"; content: string; pending?: boolean }
@@ -26,6 +27,7 @@ export function Chat({ ctx }: { ctx: Ctx }) {
     return () => { un.then((f) => f()); };
   }, []);
 
+  useHeld(messages.length > 0);
   useEffect(() => { bodyRef.current?.scrollTo({ top: 1e9 }); }, [messages]);
 
   const send = async (text: string) => {
@@ -43,7 +45,25 @@ export function Chat({ ctx }: { ctx: Ctx }) {
     }
   };
 
-  const summarize = () => send("Summarize this page.");
+  // Google Docs draws its text: chat gets the highlight, read as the tools read it, and only on a press.
+  const docs = !!ctx.doc && readsOnlyHighlight(ctx.doc.text);
+  const reading = useRef(false);
+  /** The highlighted text, or null after saying why there is none. */
+  const highlight = async () => {
+    if (reading.current) return null;
+    reading.current = true;
+    try { return (await ipc.runFeature<{ original?: string }>("highlight")).original ?? ""; }
+    catch (e) { ctx.toast(String(e)); return null; }
+    finally { reading.current = false; }
+  };
+  const attach = async () => {
+    const t = docs ? await highlight() : ctx.doc?.selected_text;
+    if (t) setInput((v) => (v ? `${v}\n\n${t}` : t));
+  };
+  const summarize = async () => {
+    const t = docs ? await highlight() : "";
+    if (t !== null) send(t ? `Summarize this page.\n\n${t}` : "Summarize this page.");
+  };
   const review = () => { ctx.setView("review"); };
 
   return (
@@ -69,12 +89,12 @@ export function Chat({ ctx }: { ctx: Ctx }) {
       </div>
       <div className="chat__composer">
         {ctx.doc && (
-          <div className="chat__ctx"><span className="ico"><I.Pencil /></span><span><b style={{ fontWeight: 600 }}>{ctx.doc.app_name || "Document"}</b><br /><span style={{ color: "var(--text-subdued)" }}>{ctx.doc.selected_text ? "Selection" : `${ctx.doc.text.split(/\s+/).filter(Boolean).length} words`}</span></span></div>
+          <div className="chat__ctx"><span className="ico"><I.Pencil /></span><span><b style={{ fontWeight: 600 }}>{ctx.doc.app_name || "Document"}</b><br /><span style={{ color: "var(--text-subdued)" }}>{docs ? "Highlight text first: chat reads only the highlight" : ctx.doc.selected_text ? "Selection" : `${ctx.doc.text.split(/\s+/).filter(Boolean).length} words`}</span></span></div>
         )}
         <textarea className="chat__input" placeholder="Ask AI" value={input} rows={1} onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(input); } }} />
         <div className="chat__foot">
-          <button className="btn btn--ghost" style={{ padding: 6 }} title="Attach the current selection" onClick={() => ctx.doc?.selected_text && setInput((v) => v + (v ? "\n\n" : "") + ctx.doc!.selected_text)}><I.Plus /></button>
+          <button className="btn btn--ghost" style={{ padding: 6 }} title="Attach the current selection" onClick={attach}><I.Plus /></button>
           <button className="chat__send" disabled={!input.trim() || busy} onClick={() => send(input)}><I.ArrowUp /></button>
         </div>
       </div>

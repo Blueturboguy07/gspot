@@ -12,6 +12,12 @@ fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
+#[cfg(not(windows))]
+const NO_TEXT: &str = "The text field is empty.";
+#[cfg(windows)]
+const NO_TEXT: &str = "GSpot sees no text here. In Google Docs, highlight your text first, then use Paraphraser, Humanizer, Translate, Explain It, Tone Detector, Reader Reactions, AI Detector or Plagiarism.";
+const OTHER_TEXT: &str = "Nothing changed: this answer is for other text. Go back to that text, or start the tool again.";
+
 fn doc_snapshot(shared: &Shared) -> Option<(HostDoc, crate::platform::Element)> {
     let st = shared.lock().unwrap();
     match (&st.doc, &st.element) {
@@ -73,9 +79,22 @@ pub fn dismiss_alert_inner(app: &AppHandle, shared: &Shared, id: &str) -> Result
     Ok(())
 }
 
-pub fn replace_range_inner(app: &AppHandle, shared: &Shared, start: usize, end: usize, text: &str) -> Result<crate::apply::ApplyResult, String> {
+/// `source` is the text that `text` is the answer for, when GSpot read it by copy (Google Docs on Windows).
+pub fn replace_range_inner(app: &AppHandle, shared: &Shared, start: usize, end: usize, text: &str, source: Option<&str>) -> Result<crate::apply::ApplyResult, String> {
     let (doc, el) = doc_snapshot(shared).ok_or("No text field is connected.")?;
     let end = end.max(start);
+    // A box that reads as empty can be Google Docs, where a paste goes over the highlight.
+    #[cfg(windows)]
+    if source.is_none() && doc.text.is_empty() {
+        return Err(OTHER_TEXT.into());
+    }
+    #[cfg(windows)]
+    if let Some(source) = source {
+        let _ = crate::uia::highlighted(&el, Some((source.into(), text.into()))).map_err(err)?.ok_or("This answer is for text in Google Docs. Highlight that text there again, then press Replace.")?;
+        return Ok(crate::apply::ApplyResult { method: crate::apply::Method::Paste, new_text: text.into() });
+    }
+    #[cfg(not(windows))]
+    let _ = source;
     let res = crate::platform::replace_range(&el, doc.pid, start, end - start, text, &doc.text).map_err(err)?;
     {
         let mut st = shared.lock().unwrap();
@@ -120,7 +139,7 @@ fn resolve_text(shared: &Shared, args: &Value) -> Result<(String, String, bool),
     if let Some(t) = args["text"].as_str() {
         if !t.trim().is_empty() {
             let app_name = shared.lock().unwrap().doc.as_ref().map(|d| d.app_name.clone()).unwrap_or_default();
-            return Ok((t.to_string(), app_name, false));
+            return Ok((t.to_string(), app_name, args["highlighted"] == true));
         }
     }
     let st = shared.lock().unwrap();
@@ -129,14 +148,46 @@ fn resolve_text(shared: &Shared, args: &Value) -> Result<(String, String, bool),
     if !d.active {
         return Err("GSpot is not reading a text box now. Click in the text box that you want to use, then try again.".into());
     }
-    let whole = args["whole"].as_bool().unwrap_or(false);
-    if !whole && !d.selected_text.trim().is_empty() {
-        return Ok((d.selected_text.clone(), d.app_name.clone(), true));
+    let selected = !args["whole"].as_bool().unwrap_or(false) && !d.selected_text.trim().is_empty();
+    let text = if selected { &d.selected_text } else { &d.text };
+    if text.trim().is_empty() {
+        return Err(NO_TEXT.into());
     }
-    if d.text.trim().is_empty() {
-        return Err("The text field is empty.".into());
+    // The panel hears of a new box or new text a moment later than the host: the answer must be for the words that it saw.
+    let seen = &args["made_for"];
+    if seen.is_object() && (seen["doc"] != d.id || seen["text"] != *text) {
+        return Err("The text changed just now. Try again.".into());
     }
-    Ok((d.text.clone(), d.app_name.clone(), false))
+    Ok((text.clone(), d.app_name.clone(), selected))
+}
+
+/// Google Docs draws its text, so its field reads as empty: for a tool that the person started,
+/// read the highlighted text by copy and pass it on as `text`. GSpot must never copy by itself:
+/// AI Rewriter is not in the list, because it scans by itself, and the automatic run of Tone
+/// Detector sends its own `text`. `highlight` is AI Chat asking for the words on a press.
+#[cfg(windows)]
+fn read_highlighted(shared: &Shared, name: &str, args: Value) -> Result<Value, String> {
+    let started = matches!(name, "paraphrase" | "humanize" | "translate" | "explain" | "tone" | "reactions" | "detector" | "plagiarism" | "highlight");
+    let Some((doc, el)) = doc_snapshot(shared) else { return Ok(args) };
+    if !started || args["text"].is_string() || !doc.active || !doc.text.is_empty() {
+        return Ok(args);
+    }
+    let Some((text, check)) = crate::uia::highlighted(&el, None).map_err(err)? else { return Ok(args) };
+    if text.trim().is_empty() {
+        return Err(NO_TEXT.into());
+    }
+    // The tools cut longer text, and Replace would then delete the rest of the highlight.
+    // Counted as `features::clip` counts.
+    if crate::textmap::past_limit(&text, 12_000).is_some() {
+        return Err("The highlighted text is too long. Highlight 12,000 characters (about 2,000 words, a line break being one character) or fewer.".into());
+    }
+    let mut args = if args.is_object() { args } else { json!({}) };
+    args["text"] = json!(text);
+    args["highlighted"] = json!(true);
+    // `Err`: Replace would refuse this highlight, and the panel says so before it is pressed.
+    args["replace_blocked"] = json!(check.is_err());
+    args["replace_note"] = json!(check.unwrap_or_else(Some));
+    Ok(args)
 }
 
 /// The model configuration a feature actually calls: for publik API the key
@@ -166,7 +217,7 @@ fn claim_spot(shared: &Shared) -> Result<Option<(String, String, features::spotc
     let mut st = shared.lock().unwrap();
     let (id, text) = st.doc.as_ref().map(|d| (d.id.clone(), d.text.clone())).ok_or("Click into a text field first, then try again.")?;
     if text.trim().is_empty() {
-        return Err("The text field is empty.".into());
+        return Err(NO_TEXT.into());
     }
     if st.spot_running {
         return Ok(None);
@@ -253,7 +304,9 @@ pub async fn run_feature_inner(app: &AppHandle, shared: &Shared, name: &str, arg
     if needs_llm {
         llm_cfg.clone()?;
     }
-    let out = match name {
+    #[cfg(windows)]
+    let args = read_highlighted(shared, name, args)?;
+    let mut out = match name {
         // Without a model the spot check still runs its deterministic wordy-phrase rewrites.
         "spot_check" => spot_check_inner(app, shared, llm_cfg.as_ref().ok(), &args).await?,
         "paraphrase" => {
@@ -296,9 +349,8 @@ pub async fn run_feature_inner(app: &AppHandle, shared: &Shared, name: &str, arg
             v
         }
         "explain" => {
-            let whole = args["whole"].as_bool().unwrap_or(false);
             let (text, _, sel) = resolve_text(shared, &args)?;
-            let mut v = features::explain(&cfg, &text, whole || !sel).await.map_err(err)?;
+            let mut v = features::explain(&cfg, &text, !sel).await.map_err(err)?;
             v["used_selection"] = json!(sel);
             v
         }
@@ -330,12 +382,30 @@ pub async fn run_feature_inner(app: &AppHandle, shared: &Shared, name: &str, arg
             let d = st.doc.as_ref().ok_or("Click into a text field first.")?;
             serde_json::to_value(crate::score::compute(&d.text, &st.alerts)).unwrap()
         }
+        // Only reads: the words come back as `original`, or the error says that there are none.
+        "highlight" => {
+            resolve_text(shared, &args)?;
+            json!({})
+        }
         "ping_llm" => {
             let r = llm::complete(&cfg, "Reply with the single word: pong", &[llm::msg("user", "ping")], false, 0.0).await.map_err(err)?;
             json!({"reply": r})
         }
         _ => return Err(format!("unknown feature {name}")),
     };
+    if args["highlighted"] == true {
+        // The panel shows what Replace will put in.
+        #[cfg(windows)]
+        for field in ["rewritten", "translation"] {
+            if let (Some(source), Some(answer)) = (args["text"].as_str(), out[field].as_str()) {
+                let shown = crate::uia::as_put(source, answer);
+                out[field] = json!(shown);
+            }
+        }
+        out["original"] = args["text"].clone();
+        out["replace_note"] = args["replace_note"].clone();
+        out["replace_blocked"] = args["replace_blocked"].clone();
+    }
     let _ = app;
     Ok(out)
 }
@@ -356,8 +426,13 @@ pub fn get_state(state: State<'_, Shared>) -> Value {
     })
 }
 
-#[tauri::command]
+// The paste can wait seconds for another program: on Windows, not on the thread that draws the windows.
+#[cfg_attr(windows, tauri::command(async))]
+#[cfg_attr(not(windows), tauri::command)]
 pub fn accept_alert(app: AppHandle, state: State<'_, Shared>, id: String, suggestion: Option<usize>) -> Result<crate::apply::ApplyResult, String> {
+    // One after the other, as on that thread: the next Accept looks for its words after this change.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     accept_alert_inner(&app, &state, &id, suggestion.unwrap_or(0))
 }
 
@@ -366,9 +441,26 @@ pub fn dismiss_alert(app: AppHandle, state: State<'_, Shared>, id: String) -> Re
     dismiss_alert_inner(&app, &state, &id)
 }
 
-#[tauri::command]
-pub fn replace_range(app: AppHandle, state: State<'_, Shared>, start: usize, end: usize, text: String) -> Result<crate::apply::ApplyResult, String> {
-    replace_range_inner(&app, &state, start, end, &text)
+/// The words that an answer is for, at `start..end` of the text box `doc`, as the panel saw them.
+#[derive(serde::Deserialize)]
+pub struct MadeFor {
+    doc: String,
+    text: String,
+}
+
+// Google Docs can take seconds to answer: on Windows, not on the thread that draws the windows.
+#[cfg_attr(windows, tauri::command(async))]
+#[cfg_attr(not(windows), tauri::command)]
+pub fn replace_range(app: AppHandle, state: State<'_, Shared>, start: usize, end: usize, text: String, source: Option<String>, made_for: MadeFor) -> Result<crate::apply::ApplyResult, String> {
+    // The panel looked already, but it hears of a new box a moment later than the host.
+    let is_there = |d: &HostDoc| d.id == made_for.doc && crate::textmap::slice_utf16(&d.text, start, end) == made_for.text;
+    if source.is_none() && !state.lock().unwrap().doc.as_ref().is_some_and(is_there) {
+        return Err(OTHER_TEXT.into());
+    }
+    // The tools trim their answers: the spaces and line breaks around the replaced words stay.
+    let was = &made_for.text;
+    let text = format!("{}{}{}", &was[..was.len() - was.trim_start().len()], text.trim(), &was[was.trim_end().len()..]);
+    replace_range_inner(&app, &state, start, end, &text, source.as_deref())
 }
 
 #[tauri::command]
@@ -417,9 +509,13 @@ pub fn get_settings(state: State<'_, Shared>) -> Settings {
 
 #[tauri::command]
 pub fn set_settings(app: AppHandle, state: State<'_, Shared>, settings: Settings) -> Result<(), String> {
+    // Docking moves the panel to the edge. On Windows that is only for a new side: after any other
+    // setting it jumped over the document, out from under the pointer, and could fold.
+    let redock;
     {
         let mut st = state.lock().unwrap();
         let before = st.settings.llm.provider.clone();
+        redock = cfg!(not(windows)) || st.settings.dock_side != settings.dock_side;
         st.settings = settings.clone();
         settings::save(&st.settings).map_err(err)?;
         // Re-apply the dismissed filter.
@@ -427,7 +523,9 @@ pub fn set_settings(app: AppHandle, state: State<'_, Shared>, settings: Settings
         // Settings → AI is the same answer the gate asked for: keep the two in step.
         crate::publik::sync_choice(&before, &st.settings.llm.provider);
     }
-    crate::overlay::dock_panel(&app, &settings.dock_side);
+    if redock {
+        crate::overlay::dock_panel(&app, &settings.dock_side);
+    }
     let _ = app.emit("settings://changed", &settings);
     Ok(())
 }

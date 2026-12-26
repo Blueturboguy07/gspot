@@ -1,6 +1,6 @@
 [package]
 name = "grammarlama"
-version = "0.2.9"
+version = "0.2.10"
 edition = "2021"
 rust-version = "1.80"
 description = "GSpot — a local-first Grammarly-style writing assistant for macOS and Windows"
@@ -51,11 +51,13 @@ objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSGeom
 # windows-rs for UI Automation and Win32. Tauri itself uses 0.62; this crate uses 0.61
 # (also already in the lock file through other Tauri dependencies).
 [target.'cfg(windows)'.dependencies]
+clipboard-win = "5" # arboard's own clipboard crate
 windows = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
+  "Win32_System_DataExchange",
   "Win32_System_LibraryLoader",
   "Win32_System_Ole",
   "Win32_System_Threading",

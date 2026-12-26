@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { Ctx } from "../Panel";
 import { NoDoc, Empty, ErrorNotice } from "../Panel";
 import { ipc } from "../../lib/ipc";
+import { DOCS_HINT, IS_WINDOWS } from "../../lib/platform";
 import { wordDiff } from "../../lib/text";
 import type { Alert, Category, SpotResult } from "../../lib/types";
 import * as I from "../../components/icons";
@@ -57,7 +58,7 @@ export function Review({ ctx }: { ctx: Ctx }) {
     if (spotBusy || ctx.spot_running || !ctx.doc) return;
     if (!ctx.doc.active) { setSpotNote("Click in the text box that you want to check, then press Spot check."); return; }
     const words = ctx.doc.text.split(/\s+/).filter(Boolean).length;
-    if (words < 8) { setSpotNote("Write a few sentences first. Spot check needs at least 8 words."); return; }
+    if (words < 8) { setSpotNote("Write a few sentences first. Spot check needs at least 8 words." + (IS_WINDOWS && words === 0 ? " " + DOCS_HINT : "")); return; }
     setSpotBusy(true); setSpotNote(null); setSpotErr(null);
     try {
       const r = await ipc.runFeature<SpotResult>("spot_check");
@@ -130,7 +131,7 @@ export function Review({ ctx }: { ctx: Ctx }) {
             <Empty icon={<I.Pencil />} title="No text box in use">Click in a text box to check it.</Empty>
           ) : (
             <Empty icon={tab === "correctness" ? <I.Check /> : <I.Sparkle />} title={tab === "correctness" ? "Looking good" : `No ${tab} suggestions`}>
-              {ctx.doc.text.trim().length === 0 ? "Start typing and suggestions appear here." : "Nothing to fix in this category right now."}
+              {ctx.doc.text.trim().length === 0 ? "Start typing and suggestions appear here." + (IS_WINDOWS ? " " + DOCS_HINT : "") : "Nothing to fix in this category right now."}
             </Empty>
           )
         ) : (

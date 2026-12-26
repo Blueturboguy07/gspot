@@ -11,12 +11,10 @@ use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 
 fn clip(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        text.to_string()
-    } else {
-        let mut s: String = text.chars().take(max_chars).collect();
-        s.push_str("\n[…]");
-        s
+    // Counted as `commands::read_highlighted` counts.
+    match crate::textmap::past_limit(text, max_chars) {
+        None => text.to_string(),
+        Some(end) => format!("{}\n[…]", &text[..end]),
     }
 }
 
@@ -78,19 +76,26 @@ pub fn chunk_paragraphs(text: &str, max: usize) -> Vec<(String, String)> {
         let _ = from;
         pieces.push((chars[acc_start..].iter().collect(), s));
     }
-    // Group small paragraphs together up to `max`.
-    let mut out: Vec<(String, String)> = Vec::new();
+    // Group small paragraphs together up to `max`. A rewrite comes back trimmed, so the white space
+    // at the edges of a piece goes between the pieces.
+    let mut out: Vec<(String, String)> = vec![Default::default()]; // what stands before the first words
     for (p, s) in pieces {
-        if let Some(last) = out.last_mut() {
-            if last.0.chars().count() + last.1.chars().count() + p.chars().count() <= max {
-                last.0.push_str(&last.1);
-                last.0.push_str(&p);
-                last.1 = s;
-                continue;
-            }
+        let words = p.trim();
+        let (before, after) = p.split_at(p.len() - p.trim_start().len());
+        let after = format!("{}{s}", &after[words.len()..]);
+        let Some(last) = out.last_mut() else { continue };
+        last.1.push_str(before);
+        if words.is_empty() {
+            last.1.push_str(&after);
+        } else if !last.0.is_empty() && last.0.chars().count() + last.1.chars().count() + words.chars().count() <= max {
+            last.0.push_str(&last.1);
+            last.0.push_str(words);
+            last.1 = after;
+        } else {
+            out.push((words.to_string(), after));
         }
-        out.push((p, s));
     }
+    out.retain(|(p, s)| !p.is_empty() || !s.is_empty());
     out
 }
 
@@ -150,7 +155,7 @@ pub async fn paraphrase(cfg: &LlmConfig, text: &str, style: &str) -> Result<Valu
     let mut rewritten = String::new();
     let mut summary = String::new();
     let mut retries = 0usize;
-    for (i, (chunk, sep)) in chunks.iter().enumerate() {
+    for (chunk, sep) in &chunks {
         if chunk.trim().is_empty() {
             rewritten.push_str(chunk);
             rewritten.push_str(sep);
@@ -161,13 +166,13 @@ pub async fn paraphrase(cfg: &LlmConfig, text: &str, style: &str) -> Result<Valu
         if retried {
             retries += 1;
         }
-        if i == 0 {
+        if summary.is_empty() {
             summary = v["summary"].as_str().unwrap_or("").to_string();
         }
         rewritten.push_str(&out);
         rewritten.push_str(sep);
     }
-    let rewritten = rewritten.trim_end().to_string();
+    let rewritten = rewritten.trim().to_string();
     Ok(json!({
         "rewritten": rewritten,
         "summary": summary,
@@ -206,7 +211,7 @@ pub async fn humanize(cfg: &LlmConfig, text: &str, voice_name: &str, voice_descr
         rewritten.push_str(sep);
     }
     changes.truncate(4);
-    let rewritten = rewritten.trim_end().to_string();
+    let rewritten = rewritten.trim().to_string();
     Ok(json!({
         "rewritten": rewritten,
         "changes": changes,
@@ -274,7 +279,7 @@ pub async fn tone(cfg: &LlmConfig, text: &str) -> Result<Value> {
     if words < 12 {
         return Ok(json!({"too_short": true}));
     }
-    let v = llm::complete_json(cfg, prompts::TONE_SYSTEM, &format!("TEXT:\n{}", clip(text, 8000)), 0.2).await?;
+    let v = llm::complete_json(cfg, prompts::TONE_SYSTEM, &format!("TEXT:\n{}", clip(text, 12000)), 0.2).await?;
     let mut tones: Vec<Value> = v["tones"].as_array().cloned().unwrap_or_default();
     tones.truncate(3);
     for t in tones.iter_mut() {
@@ -366,5 +371,82 @@ mod tests {
         assert!(preserves_sentences(orig, "One and two. Three and four.", true), "Shorten may merge");
         assert!(!preserves_sentences(orig, "", true));
         assert!(preserves_sentences("Just one sentence.", "Only one sentence.", false));
+    }
+
+    /// A model (and a search) on this computer. It writes down everything that it is sent and answers any tool.
+    fn local_model() -> (LlmConfig, std::sync::Arc<std::sync::Mutex<String>>) {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}/v1", server.server_addr().to_ip().unwrap());
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let log = heard.clone();
+        std::thread::spawn(move || {
+            for mut req in server.incoming_requests() {
+                let mut body = String::new();
+                let _ = req.as_reader().read_to_string(&mut body);
+                let body: Value = serde_json::from_str(&body).unwrap_or_default();
+                let user = body["messages"].as_array().and_then(|m| m.last()).and_then(|m| m["content"].as_str()).unwrap_or("").to_string();
+                log.lock().unwrap().push_str(&user);
+                let text = user.split_once("TEXT:\n").map(|t| t.1).unwrap_or("");
+                let answer = json!({"rewritten": text, "translation": text, "summary": "s", "explanation": "e", "tones": [{"name": "Calm", "confidence": 0.5}], "ai_likelihood": 10});
+                let reply = json!({"choices": [{"message": {"content": answer.to_string()}}], "results": []});
+                let _ = req.respond(tiny_http::Response::from_string(reply.to_string()));
+            }
+        });
+        (LlmConfig { provider: crate::settings::Provider::OpenAI, base_url, api_key: "test".into(), model: "test".into() }, heard)
+    }
+
+    /// 12,000 characters, the most that a person may highlight in Google Docs on Windows: 200 numbered sentences.
+    fn longest_highlight() -> String {
+        let t: String = (0..200).map(|i| format!("Line {i:03} says that the ferry to the island left on time today.{}", if i % 8 == 7 { "\n" } else { " " })).collect();
+        let t: String = t.chars().take(11_999).collect::<String>() + ".";
+        assert_eq!(t.chars().count(), 12_000);
+        t
+    }
+
+    async fn unheard(tool: &str) -> Vec<String> {
+        let (cfg, heard) = local_model();
+        let text = longest_highlight();
+        match tool {
+            "Paraphraser" => paraphrase(&cfg, &text, "Simple").await,
+            "Humanizer" => humanize(&cfg, &text, "The Naturalist", "plain").await,
+            "Translate" => translate(&cfg, &text, "Spanish").await,
+            "Explain It" => explain(&cfg, &text, false).await,
+            "Tone insights" => tone(&cfg, &text).await,
+            "Reader Reactions" => reader_reactions(&cfg, &text, "Teammates", "peers").await,
+            "AI Detector" => detector::detect(&cfg, &text).await,
+            _ => unreachable!(),
+        }
+        .unwrap();
+        let heard = heard.lock().unwrap();
+        (0..200).map(|i| format!("Line {i:03} ")).filter(|line| text.contains(line) && !heard.contains(line)).collect()
+    }
+
+    macro_rules! reads_all_of_the_longest_highlight {
+        ($($test:ident: $tool:literal,)*) => {$(
+            #[tokio::test]
+            async fn $test() {
+                let missing = unheard($tool).await;
+                assert!(missing.is_empty(), "{} never saw {} lines of the highlight, from {:?} on", $tool, missing.len(), missing.first());
+            }
+        )*};
+    }
+    reads_all_of_the_longest_highlight! {
+        paraphraser_reads_all_of_the_longest_highlight: "Paraphraser",
+        humanizer_reads_all_of_the_longest_highlight: "Humanizer",
+        translate_reads_all_of_the_longest_highlight: "Translate",
+        explain_it_reads_all_of_the_longest_highlight: "Explain It",
+        tone_insights_reads_all_of_the_longest_highlight: "Tone insights",
+        reader_reactions_reads_all_of_the_longest_highlight: "Reader Reactions",
+        ai_detector_reads_all_of_the_longest_highlight: "AI Detector",
+    }
+
+    #[tokio::test]
+    async fn plagiarism_checks_all_words_of_the_longest_highlight() {
+        let (cfg, _) = local_model();
+        let publik = crate::publik::Credential { key: "test".into(), base_url: cfg.base_url, install_id: String::new(), claim_url: String::new(), model: String::new() };
+        let text = longest_highlight();
+        let out = plagiarism::check(&Default::default(), Some(&publik), &text).await.unwrap();
+        let words = text.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count() as u64;
+        assert_eq!((out["words"].as_u64(), &out["search_via"]), (Some(words), &json!("publik")));
     }
 }

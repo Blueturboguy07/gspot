@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { IS_WINDOWS } from "../lib/platform";
 import { ipc, on } from "../lib/ipc";
-import type { Alert, AppState, Doc, PublikStatus, Score, Session, Settings, Status, View } from "../lib/types";
+import type { Alert, AppState, Doc, MadeFor, PublikStatus, Score, Session, Settings, Status, View } from "../lib/types";
 import * as I from "../components/icons";
 import { Review } from "./views/Review";
 import { Chat } from "./views/Chat";
@@ -40,6 +41,14 @@ function initialView(): View {
   return "review";
 }
 
+/** Windows: whether the view in front has an answer, or one on its way. */
+const held = { on: false };
+
+/** Keeps this view in front when the panel folds and opens again, for as long as `has` is true. */
+export function useHeld(has: boolean) {
+  useEffect(() => { held.on = has; return () => { held.on = false; }; }, [has]);
+}
+
 export function Panel() {
   const [state, setState] = useState<AppState | null>(null);
   const [view, setView] = useState<View>(initialView);
@@ -56,7 +65,9 @@ export function Panel() {
       on<Alert[]>("host://alerts", (alerts) => setState((s) => (s ? { ...s, alerts } : s))),
       on<Status>("host://status", (status) => setState((s) => (s ? { ...s, status } : s))),
       on<{ start: number; end: number; text: string }>("host://selection", (sel) => setState((s) => (s && s.doc ? { ...s, doc: { ...s.doc, sel_start: sel.start, sel_end: sel.end, selected_text: sel.text } } : s))),
-      on<{ view: View }>("panel://view", (p) => setView(p.view)),
+      // A click in the page folds the panel, and the tab and the G button open it at the review
+      // list: on Windows that would lose the answer in front, so the tool stays.
+      on<{ view: View }>("panel://view", (p) => setView((now) => (IS_WINDOWS && p.view === "review" && held.on ? now : p.view))),
       on<Settings>("settings://changed", (settings) => setState((s) => (s ? { ...s, settings } : s))),
     ];
     const t = window.setInterval(refresh, 4000);
@@ -72,7 +83,8 @@ export function Panel() {
   const toast = useCallback((m: string) => {
     setToastMsg(m);
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToastMsg(null), 2800);
+    // Time to read the whole sentence.
+    toastTimer.current = window.setTimeout(() => setToastMsg(null), IS_WINDOWS ? Math.max(2800, m.length * 60) : 2800);
   }, []);
 
   const updateSettings = useCallback(async (patch: Partial<Settings>) => {
@@ -139,7 +151,7 @@ function ViewSwitch({ ctx }: { ctx: Ctx }) {
     case "reactions": return <Reactions ctx={ctx} />;
     case "translate": return <Translate ctx={ctx} />;
     case "explain": return <Explain ctx={ctx} />;
-    case "rewriter": return <Rewriter ctx={ctx} />;
+    case "rewriter": return <Rewriter key={ctx.doc?.id} ctx={ctx} />;
     case "detector": return <Detector ctx={ctx} />;
     case "history": return <History ctx={ctx} />;
     case "settings": return <SettingsView ctx={ctx} />;
@@ -256,22 +268,28 @@ export function Steps({ steps, active }: { steps: string[]; active: number }) {
   );
 }
 
-/** Runs a feature with fake-but-honest step progress while the real call is in flight. */
+/** Runs a feature with fake-but-honest step progress while the real call is in flight. The last request wins. */
 export function useFeature<T>(name: string, steps: string[]) {
-  const [data, setData] = useState<T | null>(null);
+  const [answer, setAnswer] = useState<{ data: T; madeFor?: MadeFor } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [step, setStep] = useState(0);
-  const run = useCallback(async (args: Record<string, unknown> = {}) => {
+  const last = useRef(0);
+  const run = useCallback(async (args: Record<string, unknown> = {}, madeFor?: MadeFor) => {
+    const turn = ++last.current;
     setLoading(true); setError(null); setStep(0);
     const t = window.setInterval(() => setStep((s) => Math.min(s + 1, steps.length - 1)), 1400);
     try {
-      const r = await ipc.runFeature<T>(name, args);
-      setData(r);
-      return r;
+      const data = await ipc.runFeature<T>(name, madeFor ? { ...args, made_for: madeFor } : args);
+      if (turn === last.current) setAnswer({ data, madeFor });
     } catch (e: any) {
-      setError(String(e)); return null;
-    } finally { window.clearInterval(t); setLoading(false); setStep(steps.length); }
+      if (turn === last.current) setError(String(e));
+    } finally {
+      window.clearInterval(t);
+      if (turn === last.current) { setLoading(false); setStep(steps.length); }
+    }
   }, [name, steps.length]);
-  return { data, error, loading, step, run, reset: () => { setData(null); setError(null); } };
+  const reset = () => { last.current++; setLoading(false); setAnswer(null); setError(null); };
+  useHeld(loading || answer !== null);
+  return { data: answer?.data ?? null, madeFor: answer?.madeFor, error, loading, step, run, reset };
 }

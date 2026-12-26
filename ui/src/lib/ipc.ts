@@ -1,6 +1,6 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { AppState, KeyProbe, PublikStatus, Settings, Session } from "./types";
+import type { AppState, KeyProbe, MadeFor, PublikStatus, Settings, Session } from "./types";
 
 // Outside Tauri (a plain browser, used for layout screenshots and tests) the
 // commands answer from a fixture instead of the host.
@@ -13,7 +13,9 @@ export const ipc = {
   getState: () => invoke<AppState>("get_state"),
   acceptAlert: (id: string, suggestion = 0) => invoke<{ method: string; new_text: string }>("accept_alert", { id, suggestion }),
   dismissAlert: (id: string) => invoke<void>("dismiss_alert", { id }),
-  replaceRange: (start: number, end: number, text: string) => invoke<{ method: string; new_text: string }>("replace_range", { start, end, text }),
+  /** Puts the answer `text` in the place of the words that it was made for, and only there. `source`: those
+   *  words, when the host read them by copy (Google Docs on Windows). */
+  replaceRange: (text: string, madeFor: MadeFor, source?: string) => invoke<{ method: string; new_text: string }>("replace_range", { start: madeFor.start, end: madeFor.end, text, source, madeFor }),
   runFeature: <T = any>(name: string, args: Record<string, unknown> = {}) => invoke<T>("run_feature", { name, args }),
   chatSend: (reqId: string, messages: { role: string; content: string }[]) => invoke<string>("chat_send", { reqId, messages }),
   getSettings: () => invoke<Settings>("get_settings"),
