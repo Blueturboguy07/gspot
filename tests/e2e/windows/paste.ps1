@@ -28,19 +28,33 @@ if ($What -eq "picture") {
 [System.IO.File]::WriteAllText($Flag, "yes")
 [System.Windows.Forms.Application]::Run()
 '@)
-  # A program that takes the clipboard after the paste, and keeps it open for 6 seconds.
+  # A program that takes the clipboard right after the paste, and keeps it open for 6 seconds. It is C#,
+  # because PowerShell takes too long for its first call: GSpot puts the picture back 200 ms after Ctrl+V.
   [System.IO.File]::WriteAllText("$dir\holder.ps1", @'
 param([string]$What, [string]$Flag)
-Add-Type -Namespace E2e -Name Hold -MemberDefinition '[DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber(); [DllImport("user32.dll")] public static extern bool OpenClipboard(IntPtr h); [DllImport("user32.dll")] public static extern bool CloseClipboard();'
-$n = [E2e.Hold]::GetClipboardSequenceNumber()
-[System.IO.File]::WriteAllText($Flag, "yes")
-while ([E2e.Hold]::GetClipboardSequenceNumber() -eq $n) { [System.Threading.Thread]::Sleep(5) }
-[System.Threading.Thread]::Sleep(130)
-while (-not [E2e.Hold]::OpenClipboard([IntPtr]::Zero)) { [System.Threading.Thread]::Sleep(1) }
-[System.IO.File]::WriteAllText("$Flag.held", "yes")
-[System.Threading.Thread]::Sleep(6000)
-[void][E2e.Hold]::CloseClipboard()
-[System.IO.File]::WriteAllText("$Flag.free", "yes")
+Add-Type -TypeDefinition @"
+using System; using System.IO; using System.Runtime.InteropServices; using System.Threading;
+public static class Hold {
+  [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
+  [DllImport("user32.dll")] static extern bool OpenClipboard(IntPtr h);
+  [DllImport("user32.dll")] static extern bool CloseClipboard();
+  [DllImport("user32.dll")] static extern bool IsClipboardFormatAvailable(uint f);
+  public static void Run(string flag) {
+    while (!OpenClipboard(IntPtr.Zero)) Thread.Sleep(1);
+    IsClipboardFormatAvailable(8); CloseClipboard();
+    uint n = GetClipboardSequenceNumber();
+    File.WriteAllText(flag, "yes");
+    while (GetClipboardSequenceNumber() == n) Thread.Sleep(1);
+    Thread.Sleep(130);
+    while (!OpenClipboard(IntPtr.Zero)) Thread.Sleep(1);
+    File.WriteAllText(flag + ".held", IsClipboardFormatAvailable(8) ? "too late" : "yes");
+    Thread.Sleep(6000);
+    CloseClipboard();
+    File.WriteAllText(flag + ".free", "yes");
+  }
+}
+"@
+[Hold]::Run($Flag)
 '@)
   function Start-Helper([string]$script, [string]$what) {
     $flag = Join-Path $dir "$([guid]::NewGuid()).txt"
@@ -103,12 +117,12 @@ while (-not [E2e.Hold]::OpenClipboard([IntPtr]::Zero)) { [System.Threading.Threa
 
     # zz: a suggestion that takes words out.
     $a = Open-Box 0
-    $a = Wait-Until { Alert-By "really " } 10
+    $a = Wait-Until { (State).alerts | Where-Object { @($_.suggestions).Count -gt 0 -and @($_.suggestions)[0] -eq "" } | Select-Object -First 1 } 10
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
     $r = Probe "/accept" @{ id = $a.id }
     $took = $clock.ElapsedMilliseconds
     Start-Sleep -Milliseconds 2000
-    Note "ZZ-REMOVE" "alert $([bool]$a), $took ms, result $($r | ConvertTo-Json -Compress), box '$(Box)'"
+    Note "ZZ-REMOVE" "alert $($a | ConvertTo-Json -Compress), all $(@((State).alerts | ForEach-Object { $_.original }) -join '/'), $took ms, result $($r | ConvertTo-Json -Compress), box '$(Box)'"
 
     # 3. Another program keeps the clipboard open while GSpot has to put the picture back: the windows of GSpot go on.
     $a = Open-Box 0
@@ -123,14 +137,14 @@ while (-not [E2e.Hold]::OpenClipboard([IntPtr]::Zero)) { [System.Threading.Threa
     while ([System.Windows.Automation.TreeWalker]::RawViewWalker.GetParent($panel) -ne $UIA::RootElement) { $panel = [System.Windows.Automation.TreeWalker]::RawViewWalker.GetParent($panel) }
     $title = $panel.Current.Name; $panel = $panel.Current.NativeWindowHandle
     Click-Element $btn
-    $held = Wait-Until { Test-Path "$($holder.Flag).held" } 10
+    $held = Wait-Until { [System.IO.File]::ReadAllText("$($holder.Flag).held") } 10
     Start-Sleep -Milliseconds 1000
     $reply = [UIntPtr]::Zero
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
     $answers = [E2e.Ask]::SendMessageTimeout([IntPtr]$panel, 0, [UIntPtr]::Zero, [IntPtr]::Zero, 0, 2000, [ref]$reply) -ne [IntPtr]::Zero
     $took = $clock.ElapsedMilliseconds
     $during = -not (Test-Path "$($holder.Flag).free")
-    if ($held -and $during -and $answers) { Pass "the panel answers while another program keeps the clipboard open during Accept" "$took ms, window '$title'" } else { Fail "the panel answers while another program keeps the clipboard open during Accept" "answered $answers after $took ms, window '$title', clipboard held $([bool]$held), still held after that $during" }
+    if ($held -eq "yes" -and $during -and $answers) { Pass "the panel answers while another program keeps the clipboard open during Accept" "$took ms, window '$title'" } else { Fail "the panel answers while another program keeps the clipboard open during Accept" "answered $answers after $took ms, window '$title', clipboard held: '$held', still held after that $during" }
     [void](Wait-Until { Test-Path "$($holder.Flag).free" } 15)
     Start-Sleep -Milliseconds 1500
     $now = Box; $x = Copied-Difference "picture"
