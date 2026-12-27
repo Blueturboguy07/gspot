@@ -1,13 +1,16 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { noteError } from "./report";
 import type { AppState, KeyProbe, MadeFor, PublikStatus, Settings, Session } from "./types";
 
 // Outside Tauri (a plain browser, used for layout screenshots and tests) the
 // commands answer from a fixture instead of the host.
 export const hasTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-const invoke: typeof tauriInvoke = hasTauri
+const call: typeof tauriInvoke = hasTauri
   ? tauriInvoke
   : (async (cmd: string, args?: Record<string, unknown>) => (await import("./mock")).mockInvoke(cmd, args)) as typeof tauriInvoke;
+// What fails here is what the app shows: its headline goes with a bug report.
+const invoke = <T>(cmd: string, args?: Record<string, unknown>) => call<T>(cmd, args).catch((e) => { noteError(e); throw e; });
 
 export const ipc = {
   getState: () => invoke<AppState>("get_state"),

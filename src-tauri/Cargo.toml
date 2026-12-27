@@ -1,6 +1,6 @@
 [package]
 name = "grammarlama"
-version = "0.2.10"
+version = "0.2.11"
 edition = "2021"
 rust-version = "1.80"
 description = "GSpot — a local-first Grammarly-style writing assistant for macOS and Windows"
@@ -21,7 +21,8 @@ anyhow = "1"
 log = "0.4"
 env_logger = "0.11"
 harper-core = "2"
-reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"], default-features = false }
+base64 = "0.22"
+reqwest = { version = "0.12", features = ["json", "stream", "multipart", "rustls-tls"], default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 futures-util = "0.3"
 arboard = "3"
@@ -52,11 +53,13 @@ objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSGeom
 # (also already in the lock file through other Tauri dependencies).
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5" # arboard's own clipboard crate
+tauri-plugin-single-instance = "2"
 windows = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
   "Win32_System_DataExchange",
   "Win32_System_LibraryLoader",
   "Win32_System_Ole",
@@ -66,6 +69,9 @@ windows = { version = "0.61", features = [
   "Win32_UI_Controls",
   "Win32_UI_HiDpi",
   "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+  "Win32_UI_Shell_PropertiesSystem",
   "Win32_UI_WindowsAndMessaging",
 ] }
 

@@ -123,6 +123,12 @@ pub fn open_panel_inner(app: &AppHandle, view: &str, focus: bool) {
     let _ = app.emit_to("panel", "panel://view", json!({"view": view}));
 }
 
+/// Show the panel with the view that it has. "Report a Bug" opens over it.
+pub(crate) fn show_panel(app: &AppHandle) {
+    let side = dock_side(app);
+    crate::overlay::set_tucked(app, &side, false, true, true);
+}
+
 /// Slide the panel away behind the edge tab.
 pub fn tuck_panel_inner(app: &AppHandle) {
     let side = dock_side(app);

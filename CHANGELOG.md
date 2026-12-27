@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.11 (2026-12-27)
+
+Report a Bug.
+
+- The bug button at the top right of the GSpot panel and of the sign-in window opens a page that goes to the people who build the app. You can add up to 3 pictures. The page shows everything that it sends, and it never takes the text that GSpot reads.
+- "Report a Bug" is also in the GSpot menu (menu bar icon on a Mac, tray icon on Windows) and on the taskbar button on Windows.
+
 ## 0.2.10 (2026-12-25)
 
 GSpot works in Google Docs on Windows.
