@@ -185,5 +185,6 @@ fn start_app(app: &AppHandle, shared: &host::Shared, dock_side: &str, choice: Op
     if !platform::is_trusted() {
         platform::prompt_trust();
     }
+    publik_report::started();
     Ok(())
 }

@@ -28,6 +28,14 @@ const LABEL: &str = "report";
 /// the panel listens is not lost.
 static ASKED: AtomicBool = AtomicBool::new(false);
 
+/// True when the app's windows are up and the start has put the panel away.
+static STARTED: AtomicBool = AtomicBool::new(false);
+
+/// Call it at the end of the start. Before that, the start still tucks the panel, also a panel that a menu just opened.
+pub fn started() {
+    STARTED.store(true, SeqCst);
+}
+
 /// The text that is not sent yet, in memory only: the report window before the sign-in closes with the sign-in window.
 static DRAFT: Mutex<Draft> = Mutex::new(Draft { text: String::new(), email: String::new() });
 
@@ -112,7 +120,8 @@ pub fn open(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         let there = |label| app.get_webview_window(label).is_some();
-        while !there(PANEL) && !there(publik_gate::LABEL) {
+        // The sign-in window alone, or a start that is complete (a cold start from the taskbar menu comes before that).
+        while !STARTED.load(SeqCst) && (there(PANEL) || !there(publik_gate::LABEL)) {
             std::thread::sleep(Duration::from_millis(100));
         }
         if let Some(w) = app.get_webview_window(LABEL) {
