@@ -11,6 +11,7 @@ import { Paraphraser, Humanizer, Reactions } from "./views/Rewrite";
 import { Translate, Explain, Rewriter, Detector, Plagiarism } from "./views/Analyze";
 import { History, SettingsView } from "./views/Misc";
 import { Onboarding } from "./views/Onboarding";
+import { opened, openIfAsked, setupReport } from "../lib/report";
 
 export interface Ctx {
   doc: Doc | null; alerts: Alert[]; status: Status; settings: Settings; score: Score | null; history: Session[]; initials: string;
@@ -74,6 +75,15 @@ export function Panel() {
     return () => { subs.forEach((p) => p.then((f) => f())); window.clearInterval(t); };
   }, [refresh]);
 
+  // "Report a Bug" from the tray or the taskbar menu.
+  useEffect(() => {
+    const sub = on("publik-report-open", openIfAsked);
+    sub.then(openIfAsked);
+    return () => { sub.then((f) => f()); };
+  }, []);
+  // The page names for a report.
+  useEffect(() => { if (state) opened(state.status.trusted ? view : "permission"); }, [view, state?.status.trusted]);
+
   // Score follows alerts + doc
   useEffect(() => {
     if (!state?.doc) return;
@@ -99,7 +109,7 @@ export function Panel() {
     if (state && state.status.trusted && !state.settings.onboarded && !onboardingShown.current) { onboardingShown.current = true; setView("onboarding"); }
   }, [state?.status.trusted, state?.settings.onboarded]);
 
-  if (!state) return <div className="panel"><div className="panel__content" style={{ alignItems: "center", justifyContent: "center" }}><div className="spin" /></div></div>;
+  if (!state) return <div className="panel"><div className="panel__content" style={{ alignItems: "center", justifyContent: "center" }}><div className="spin" /><BugButton /></div></div>;
 
   const ctx: Ctx = { ...state, view, setView, toast, refresh, updateSettings };
   const railLeft = state.settings.rail_side === "left";
@@ -109,6 +119,7 @@ export function Panel() {
       <div className="panel__content">
         {!state.status.trusted ? <PermissionGate /> : <ViewSwitch ctx={ctx} />}
         {toastMsg && <div className="toast">{toastMsg}</div>}
+        <BugButton />
       </div>
       <div className="rail">
         <div className="rail__top">
@@ -137,6 +148,13 @@ export function Panel() {
       </div>
     </div>
   );
+}
+
+/** The round button at the top right of the panel: in the title bar, or in a bar of its own. */
+function BugButton() {
+  const place = useRef<HTMLSpanElement>(null);
+  useEffect(() => { void setupReport(); return PublikReport.mount({ target: place.current }); }, []);
+  return <span className="bug-place" ref={place} />;
 }
 
 function ViewSwitch({ ctx }: { ctx: Ctx }) {

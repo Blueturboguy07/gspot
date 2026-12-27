@@ -19,6 +19,9 @@ pub mod overlay;
 pub mod platform;
 pub mod publik;
 pub mod publik_gate;
+#[cfg(target_os = "macos")]
+mod publik_dock;
+pub mod publik_report;
 pub mod rules;
 pub mod score;
 pub mod settings;
@@ -48,7 +51,19 @@ pub fn run() {
     // Updater test hook (PUBLIK_UPDATE_SELF_TEST): no window, no gate; see updates.rs.
     let update_self_test = updates::self_test_mode();
 
-    updates::plugins(tauri::Builder::default())
+    let builder = tauri::Builder::default();
+    // Windows: the taskbar menu starts the app a second time, and the running app gets that. It must be the first plugin.
+    // Any other second start shows the panel of the running app (before, it made a second menu of everything).
+    #[cfg(target_os = "windows")]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+        if args.iter().any(|a| a == publik_report::ARGUMENT) {
+            publik_report::open(app);
+        } else if app.get_webview_window("panel").is_some() {
+            commands::show_panel(app);
+        }
+    }));
+
+    updates::plugins(builder)
         .manage(shared.clone())
         .register_uri_scheme_protocol(publik_gate::SCHEME, publik_gate::protocol)
         .setup(move |app| {
@@ -58,6 +73,8 @@ pub fn run() {
             }
             // Update checks start at launch, before the gate, so a gate bug can be fixed by an update.
             updates::start(app.handle());
+            // "Report a Bug" on the app's icon. Before the gate: a person who cannot sign in can report that.
+            publik_report::setup(app.handle())?;
             // macOS: a copy outside Applications offers to move there, once per start (move_app.rs).
             move_app::offer_at_start(app.handle());
             // Sign in with publik comes first: the gate window is the only window until the
@@ -75,6 +92,7 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            publik_report::window_event(window, event);
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "panel" {
                     api.prevent_close();
@@ -110,6 +128,10 @@ pub fn run() {
             commands::publik_forget,
             commands::publik_refresh,
             commands::probe_key,
+            publik_report::publik_report,
+            publik_report::publik_report_info,
+            publik_report::publik_report_keep,
+            publik_report::publik_report_asked,
         ])
         .run(tauri::generate_context!())
         .expect("error while running GSpot");
@@ -138,9 +160,10 @@ fn start_app(app: &AppHandle, shared: &host::Shared, dock_side: &str, choice: Op
     let perms = MenuItem::with_id(app, "perms", "Accessibility permission…", true, None::<&str>)?;
     // GSpot has no app menu (a menu-bar app on macOS, a tray app on Windows): the update item is here.
     let updates_item = MenuItem::with_id(app, "updates", "Check for Updates…", true, None::<&str>)?;
+    let report = MenuItem::with_id(app, publik_report::MENU_ID, "Report a Bug", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit GSpot", true, None::<&str>)?;
     // Windows needs no screen-reading permission, so its tray menu has no such item.
-    let menu = if platform::NEEDS_PERMISSION { Menu::with_items(app, &[&open, &perms, &updates_item, &quit])? } else { Menu::with_items(app, &[&open, &updates_item, &quit])? };
+    let menu = if platform::NEEDS_PERMISSION { Menu::with_items(app, &[&open, &perms, &updates_item, &report, &quit])? } else { Menu::with_items(app, &[&open, &updates_item, &report, &quit])? };
     let mut tray = TrayIconBuilder::with_id("main").menu(&menu).show_menu_on_left_click(true).tooltip("GSpot");
     if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
@@ -162,5 +185,6 @@ fn start_app(app: &AppHandle, shared: &host::Shared, dock_side: &str, choice: Op
     if !platform::is_trusted() {
         platform::prompt_trust();
     }
+    publik_report::started();
     Ok(())
 }
