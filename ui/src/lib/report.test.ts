@@ -9,3 +9,9 @@ describe("Report a Bug", () => {
     expect(headline("Ollama is not reachable")).toBe("Ollama is not reachable");
   });
 });
+
+describe("the one-time step about the bug button", () => {
+  it("is in the module, with its words", () => {
+    expect(PublikReport.stepWords().title).toBe("Found a bug? Have an idea?");
+  });
+});

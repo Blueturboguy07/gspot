@@ -109,6 +109,11 @@ export function Panel() {
     if (state && state.status.trusted && !state.settings.onboarded && !onboardingShown.current) { onboardingShown.current = true; setView("onboarding"); }
   }, [state?.status.trusted, state?.settings.onboarded]);
 
+  // The one-time step about "Report a Bug": on the review list, after the permission and the first run.
+  const quiet = useRef(false);
+  quiet.current = !!state?.status.trusted && view === "review" && (state.settings.onboarded || onboardingShown.current);
+  useEffect(() => PublikReport.step({ ready: () => quiet.current }), []);
+
   if (!state) return <div className="panel"><div className="panel__content" style={{ alignItems: "center", justifyContent: "center" }}><div className="spin" /><BugButton /></div></div>;
 
   const ctx: Ctx = { ...state, view, setView, toast, refresh, updateSettings };
