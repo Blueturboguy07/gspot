@@ -491,6 +491,15 @@ try {
   [void](Probe "/panel" @{ view = "review" })
   Start-Sleep -Milliseconds 1200
   Shot "05-panel-review"
+  # The one-time step about the bug button lies over the list. One click on "Got It" closes it, although the panel has no focus.
+  $got = Wait-Until { Find-CardButton "Got It" 200 700 } 10
+  if ($got) {
+    Start-Sleep -Milliseconds 1000 # its first 0.6 seconds take no click
+    Click-Element $got
+    $gone = Wait-Until { if (-not (Find-CardButton "Got It" 200 700)) { $true } } 4
+    if ($gone) { Pass "one click on Got It closes the step about the bug button" "" } else { Fail "one click on Got It closes the step about the bug button" "it is still there"; Click-Element $got; Start-Sleep -Milliseconds 1000 }
+    [void][W]::Focus($npw.MainWindowHandle)
+  } else { Fail "the step about the bug button shows on the first review list" "no Got It button through UI Automation" }
   [void](Probe "/panel" @{ tucked = $true })
   $t = Wait-Until { $s = State; if ($s.panel.tucked -and $s.panel.tab_visible -and -not $s.panel.visible) { return $s } } 5
   if ($t) { Pass "panel tucks back behind the edge tab" "" } else { Fail "panel tucks" ((State).panel | ConvertTo-Json -Compress) }
