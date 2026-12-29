@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.12 (2026-12-29)
+
+A short step shows the button for bug reports and ideas.
+
+- You see it one time, on the list of suggestions. "Send Feedback" opens the page "Report a Bug".
+- The page now asks for ideas too. If you leave your email, we respond within 24 hours.
+
 ## 0.2.11 (2026-12-27)
 
 Report a Bug.

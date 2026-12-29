@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppState, Doc } from "../lib/types";
 
 // The bug button needs a real browser (colors, boxes); here it is a stand-in. ci and report.test.ts look at it.
-vi.mock("../lib/publik-report.js", () => { (globalThis as any).PublikReport = { mount: () => () => {}, openReport: () => {}, note: () => {} }; return {}; });
+vi.mock("../lib/publik-report.js", () => { (globalThis as any).PublikReport = { mount: () => () => {}, openReport: () => {}, note: () => {}, step: () => () => {} }; return {}; });
 
 const WINDOWS = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
 const MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)";
